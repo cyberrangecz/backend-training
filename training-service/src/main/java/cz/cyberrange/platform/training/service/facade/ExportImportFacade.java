@@ -30,6 +30,7 @@ import cz.cyberrange.platform.training.persistence.model.TrainingRun;
 import cz.cyberrange.platform.training.persistence.model.UserRef;
 import cz.cyberrange.platform.training.persistence.model.enums.QuestionType;
 import cz.cyberrange.platform.training.persistence.model.enums.TDState;
+import cz.cyberrange.platform.training.persistence.model.enums.TRState;
 import cz.cyberrange.platform.training.persistence.model.question.Question;
 import cz.cyberrange.platform.training.persistence.model.question.QuestionAnswer;
 import cz.cyberrange.platform.training.service.annotations.security.IsDesignerOrAdmin;
@@ -54,6 +55,8 @@ import cz.cyberrange.platform.training.service.services.attachment.SuppliedAttac
 import cz.cyberrange.platform.training.service.services.score.ScoreReportService;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -679,7 +682,8 @@ public class ExportImportFacade {
   /**
    * Writes the sandbox's console commands into one entry per level, each holding the commands
    * issued between that level's start and the next level's start, the last level reaching to the
-   * end of time. Entries are numbered by the level's position in the mapping rather than by its id.
+   * end of the run. Entries are numbered by the level's position in the mapping rather than by its
+   * id.
    *
    * @param zos the archive being assembled
    * @param format the format the entries are written in
@@ -700,7 +704,7 @@ public class ExportImportFacade {
       throws IOException {
     List<Long> levelTimestampRanges = new ArrayList<>(levelStartTimestampMapping.values());
     List<Long> levelIds = new ArrayList<>(levelStartTimestampMapping.keySet());
-    levelTimestampRanges.add(Long.MAX_VALUE);
+    levelTimestampRanges.add(runEndMillis(instance, run));
 
     for (int i = 0; i < levelIds.size(); i++) {
       List<CommandEventDTO> consoleCommandsByLevel =
@@ -725,6 +729,20 @@ public class ExportImportFacade {
         zos.write(format.writeRecord(command));
       }
     }
+  }
+
+  /**
+   * The run's end in epoch ms, capped at the instance end, so commands of a later run in the same
+   * sandbox are left out.
+   */
+  private static long runEndMillis(TrainingInstance instance, TrainingRun run) {
+    LocalDateTime end = instance.getEndTime();
+    if (run.getState() == TRState.FINISHED
+        && run.getEndTime() != null
+        && run.getEndTime().isBefore(end)) {
+      end = run.getEndTime();
+    }
+    return end.toInstant(ZoneOffset.UTC).toEpochMilli();
   }
 
   /**

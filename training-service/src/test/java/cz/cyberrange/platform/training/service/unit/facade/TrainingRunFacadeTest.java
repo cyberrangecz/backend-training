@@ -677,6 +677,19 @@ public class TrainingRunFacadeTest {
   }
 
   @Test
+  public void deleteTrainingRunKeepsSandboxHeldByAnotherRun() {
+    trainingRun1.setSandboxInstanceAllocationId(7);
+    given(trainingRunService.deleteTrainingRun(trainingRun1.getId(), true, true))
+        .willReturn(trainingRun1);
+    given(trainingRunService.isAllocationUnitHeldByAnotherRun(7, trainingRun1.getId()))
+        .willReturn(true);
+
+    trainingRunFacade.deleteTrainingRun(trainingRun1.getId(), true);
+
+    then(backgroundSandboxCleanup).shouldHaveNoInteractions();
+  }
+
+  @Test
   public void getNextLevel() {
     given(trainingRunService.moveToNextLevel(trainingRun1.getId())).willReturn(trainingRun1);
     trainingRunFacade.getNextLevel(trainingRun1.getId());

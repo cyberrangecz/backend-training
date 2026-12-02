@@ -161,6 +161,26 @@ public class TrainingRunRepositoryTest {
   }
 
   @Test
+  public void existsBySandboxInstanceAllocationIdAndIdNot() {
+    secondFinishedRun.setSandboxInstanceAllocationId(1);
+    entityManager.persist(trainingRun2);
+    entityManager.persist(secondFinishedRun);
+
+    assertTrue(
+        trainingRunRepository.existsBySandboxInstanceAllocationIdAndIdNot(1, trainingRun2.getId()));
+    assertFalse(
+        trainingRunRepository.existsBySandboxInstanceAllocationIdAndIdNot(2, trainingRun2.getId()));
+  }
+
+  @Test
+  public void existsBySandboxInstanceAllocationIdAndIdNotLeavesOutTheGivenRun() {
+    entityManager.persist(trainingRun2);
+
+    assertFalse(
+        trainingRunRepository.existsBySandboxInstanceAllocationIdAndIdNot(1, trainingRun2.getId()));
+  }
+
+  @Test
   public void existsBySandboxInstanceRefIdOrPreviousSandboxInstanceRefId() {
     secondFinishedRun.setPreviousSandboxInstanceRefId("previous-sandbox");
     entityManager.persist(trainingRun2);

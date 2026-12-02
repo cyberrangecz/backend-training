@@ -1,7 +1,9 @@
 package cz.cyberrange.platform.training.rest.integration;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.containing;
 import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
+import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -25,6 +27,9 @@ import cz.cyberrange.platform.training.service.enums.RoleTypeSecurity;
 import jakarta.persistence.EntityManager;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Stream;
@@ -735,6 +740,37 @@ class ExportImportIT extends AbstractIntegrationTest {
         .contains(
             "logs/run" + firstRun.getId() + "-sandbox-" + SANDBOX_ID + "-useractions.json",
             "logs/run" + secondRun.getId() + "-sandbox-" + SANDBOX_ID + "-useractions.json");
+  }
+
+  @Test
+  @DisplayName(
+      "Archiving an instance ends the last level of a run at the run's end when a later run shares its sandbox")
+  void archiveInstance_runsSharingSandbox_boundsLastLevelCommandsByRunEnd() throws Exception {
+    LocalDateTime firstRunEnd =
+        TrainingRunScenarioSeeder.now().minusMinutes(30).truncatedTo(ChronoUnit.SECONDS);
+    TrainingRun firstRun =
+        seeder.run(instance, trainee, levelOf(), TRState.FINISHED, SANDBOX_ID, false);
+    seeder.run(instance, trainee, levelOf(), TRState.RUNNING, SANDBOX_ID, false);
+    jdbcTemplate.update(
+        "UPDATE training_run SET end_time = ? WHERE id = ?", firstRunEnd, firstRun.getId());
+    stubSandboxDefinition();
+    stubRecordedRunEvent(firstRun, "\"" + SANDBOX_ID + "\"", "level_started");
+
+    call(
+            ADMINISTRATOR_USER_REF_ID,
+            ADMINISTRATOR,
+            get("/exports/training-instances/" + instance.getId()))
+        .andExpect(status().isOk());
+
+    String consoleSearch = ".*console.*sandbox(=|%3D)" + SANDBOX_ID + "/_search";
+    externalServices.verify(
+        postRequestedFor(urlPathMatching(consoleSearch))
+            .withRequestBody(
+                containing("\"lte\":" + firstRunEnd.toInstant(ZoneOffset.UTC).toEpochMilli())));
+    externalServices.verify(
+        0,
+        postRequestedFor(urlPathMatching(consoleSearch))
+            .withRequestBody(containing(String.valueOf(Long.MAX_VALUE))));
   }
 
   @Test

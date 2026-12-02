@@ -200,12 +200,17 @@ public class TrainingRunFacade {
   /**
    * Deletes a training run and, once that is committed, asks the sandbox service in the background
    * to remove the run's sandbox, so that it neither stays locked for the trainee nor passes to
-   * another one as the run left it. The deletion succeeds whether or not the removal does.
+   * another one as the run left it. The deletion succeeds whether or not the removal does. A
+   * sandbox another run still holds is kept.
    */
   private void deleteTrainingRunWithSandbox(Long trainingRunId, boolean forceDelete) {
     TrainingRun deletedRun = trainingRunService.deleteTrainingRun(trainingRunId, forceDelete, true);
-    backgroundSandboxCleanup.requestRemoval(
-        trainingRunId, deletedRun.getSandboxInstanceAllocationId());
+    Integer unitId = deletedRun.getSandboxInstanceAllocationId();
+    if (unitId == null
+        || trainingRunService.isAllocationUnitHeldByAnotherRun(unitId, trainingRunId)) {
+      return;
+    }
+    backgroundSandboxCleanup.requestRemoval(trainingRunId, unitId);
   }
 
   /**

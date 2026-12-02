@@ -239,6 +239,15 @@ public interface TrainingRunRepository
       @Param("allocationIds") Collection<Integer> allocationIds);
 
   /**
+   * Checks whether a run other than the given one holds the given allocation unit.
+   *
+   * @param sandboxInstanceAllocationId the allocation unit id
+   * @param id the run to leave out
+   * @return true when such a run exists
+   */
+  boolean existsBySandboxInstanceAllocationIdAndIdNot(Integer sandboxInstanceAllocationId, Long id);
+
+  /**
    * Checks whether a training run works, or worked before its sandbox was replaced, in the given
    * sandbox.
    *

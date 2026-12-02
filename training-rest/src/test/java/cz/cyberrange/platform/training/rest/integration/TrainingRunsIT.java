@@ -535,6 +535,54 @@ class TrainingRunsIT extends AbstractIntegrationTest {
   }
 
   @Test
+  @DisplayName("Deleting a run keeps its sandbox while another run holds it")
+  void deleteTrainingRun_sandboxHeldByAnotherRun_requestsCleanupOnlyWithTheLastRun()
+      throws Exception {
+    TrainingRun finishedRun =
+        seeder.run(instance, trainee, trainingLevel, TRState.FINISHED, SANDBOX_ID, true);
+    TrainingRun runningRun =
+        seeder.run(instance, trainee, trainingLevel, TRState.RUNNING, SANDBOX_ID, false);
+    seeder.updateRun(finishedRun.getId(), "sandbox_instance_allocation_id = 7");
+    seeder.updateRun(runningRun.getId(), "sandbox_instance_allocation_id = 7");
+    externalServices.stubFor(
+        WireMock.post(urlPathEqualTo(ALLOCATION_UNIT_PATH + "7/cleanup-request"))
+            .willReturn(aResponse().withStatus(201)));
+
+    call(ADMINISTRATOR_USER_REF_ID, ADMINISTRATOR, delete(path(finishedRun.getId(), "")))
+        .andExpect(status().isOk());
+    call(
+            ADMINISTRATOR_USER_REF_ID,
+            ADMINISTRATOR,
+            delete(path(runningRun.getId(), "")).param("forceDelete", "true"))
+        .andExpect(status().isOk());
+
+    awaitRequest(postRequestedFor(urlPathEqualTo(ALLOCATION_UNIT_PATH + "7/cleanup-request")));
+  }
+
+  @Test
+  @DisplayName("Deleting every run that holds one sandbox at once removes that sandbox once")
+  void deleteTrainingRuns_allRunsHoldingOneSandbox_requestsItsCleanupOnce() throws Exception {
+    TrainingRun firstRun =
+        seeder.run(instance, trainee, trainingLevel, TRState.FINISHED, SANDBOX_ID, true);
+    TrainingRun secondRun =
+        seeder.run(instance, otherTrainee, trainingLevel, TRState.FINISHED, SANDBOX_ID, true);
+    seeder.updateRun(firstRun.getId(), "sandbox_instance_allocation_id = 7");
+    seeder.updateRun(secondRun.getId(), "sandbox_instance_allocation_id = 7");
+    externalServices.stubFor(
+        WireMock.post(urlPathEqualTo(ALLOCATION_UNIT_PATH + "7/cleanup-request"))
+            .willReturn(aResponse().withStatus(201)));
+
+    call(
+            ADMINISTRATOR_USER_REF_ID,
+            ADMINISTRATOR,
+            delete("/training-runs")
+                .param("trainingRunIds", firstRun.getId().toString(), secondRun.getId().toString()))
+        .andExpect(status().isOk());
+
+    awaitRequest(postRequestedFor(urlPathEqualTo(ALLOCATION_UNIT_PATH + "7/cleanup-request")));
+  }
+
+  @Test
   @DisplayName("Deleting a run succeeds although the sandbox service refuses to remove its sandbox")
   void deleteTrainingRun_sandboxCleanupRefused_stillDeletesRun() throws Exception {
     TrainingRun run =

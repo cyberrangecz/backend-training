@@ -217,6 +217,19 @@ public class TrainingRunService {
   }
 
   /**
+   * Checks whether a run other than the given one holds the allocation unit, e.g. after an
+   * organizer unlocked the sandbox and it went to another run.
+   *
+   * @param allocationUnitId the allocation unit id
+   * @param trainingRunId the run to leave out
+   * @return true when another run holds the unit
+   */
+  public boolean isAllocationUnitHeldByAnotherRun(Integer allocationUnitId, Long trainingRunId) {
+    return trainingRunRepository.existsBySandboxInstanceAllocationIdAndIdNot(
+        allocationUnitId, trainingRunId);
+  }
+
+  /**
    * Checks whether any training run exists for the given training instance.
    *
    * @param trainingInstanceId the training instance's primary key

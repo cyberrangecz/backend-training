@@ -310,6 +310,14 @@ public class TrainingRunServiceTest {
     assertTrue(result);
   }
 
+  @Test
+  public void isAllocationUnitHeldByAnotherRun() {
+    given(trainingRunRepository.existsBySandboxInstanceAllocationIdAndIdNot(7, 3L))
+        .willReturn(true);
+
+    assertTrue(trainingRunService.isAllocationUnitHeldByAnotherRun(7, 3L));
+  }
+
   // TODO fix test
 
   //    @Test
