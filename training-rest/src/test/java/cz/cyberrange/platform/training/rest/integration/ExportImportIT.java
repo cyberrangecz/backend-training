@@ -697,14 +697,157 @@ class ExportImportIT extends AbstractIntegrationTest {
       throws Exception {
     TrainingRun run = seeder.run(instance, trainee, levelOf(), TRState.RUNNING, SANDBOX_ID, false);
     stubSandboxDefinition();
+    stubRecordedRunEvent(run);
+
+    MvcResult result =
+        call(
+                ADMINISTRATOR_USER_REF_ID,
+                ADMINISTRATOR,
+                get("/exports/training-instances/" + instance.getId()))
+            .andExpect(status().isOk())
+            .andReturn();
+
+    assertThat(zipEntryNames(result))
+        .contains(
+            "training_events/training_run-id" + run.getId() + "-events.json",
+            "logs/run" + run.getId() + "-sandbox-" + SANDBOX_ID + "-useractions.json");
+  }
+
+  @Test
+  @DisplayName("Archiving an instance whose runs share one sandbox names each run's console entries")
+  void archiveInstance_runsSharingSandbox_returnsZipWithEntriesPerRun() throws Exception {
+    TrainingRun firstRun =
+        seeder.run(instance, trainee, levelOf(), TRState.FINISHED, SANDBOX_ID, false);
+    TrainingRun secondRun =
+        seeder.run(instance, trainee, levelOf(), TRState.RUNNING, SANDBOX_ID, false);
+    stubSandboxDefinition();
+    stubRecordedRunEvent(firstRun);
+
+    MvcResult result =
+        call(
+                ADMINISTRATOR_USER_REF_ID,
+                ADMINISTRATOR,
+                get("/exports/training-instances/" + instance.getId()))
+            .andExpect(status().isOk())
+            .andReturn();
+
+    assertThat(zipEntryNames(result))
+        .contains(
+            "logs/run" + firstRun.getId() + "-sandbox-" + SANDBOX_ID + "-useractions.json",
+            "logs/run" + secondRun.getId() + "-sandbox-" + SANDBOX_ID + "-useractions.json");
+  }
+
+  @Test
+  @DisplayName("Archiving an instance with the yaml format names each run's console entries")
+  void archiveInstance_runsSharingSandboxInYaml_returnsYamlEntriesPerRun() throws Exception {
+    TrainingRun firstRun =
+        seeder.run(instance, trainee, levelOf(), TRState.FINISHED, SANDBOX_ID, false);
+    TrainingRun secondRun =
+        seeder.run(instance, trainee, levelOf(), TRState.RUNNING, SANDBOX_ID, false);
+    stubSandboxDefinition();
+    stubRecordedRunEvent(firstRun);
+
+    MvcResult result =
+        call(
+                ADMINISTRATOR_USER_REF_ID,
+                ADMINISTRATOR,
+                get("/exports/training-instances/" + instance.getId()).param("format", "yaml"))
+            .andExpect(status().isOk())
+            .andReturn();
+
+    assertThat(zipEntryNames(result))
+        .contains(
+            "logs/run" + firstRun.getId() + "-sandbox-" + SANDBOX_ID + "-useractions.yaml",
+            "logs/run" + secondRun.getId() + "-sandbox-" + SANDBOX_ID + "-useractions.yaml");
+  }
+
+  @Test
+  @DisplayName("Archiving an instance names the console entries of a run without a sandbox by its participant")
+  void archiveInstance_eventsWithoutSandboxId_namesEntriesByParticipant() throws Exception {
+    TrainingRun run = seeder.run(instance, trainee, levelOf(), TRState.RUNNING, null, false);
+    stubSandboxDefinition();
+    stubRecordedRunEvent(run, "null");
+
+    MvcResult result =
+        call(
+                ADMINISTRATOR_USER_REF_ID,
+                ADMINISTRATOR,
+                get("/exports/training-instances/" + instance.getId()))
+            .andExpect(status().isOk())
+            .andReturn();
+
+    assertThat(zipEntryNames(result))
+        .contains("logs/run" + run.getId() + "-sandbox-" + TRAINEE_USER_REF_ID + "-useractions.json");
+  }
+
+  @Test
+  @DisplayName("Archiving an instance whose runs of one participant have no sandbox repeats no entry name")
+  void archiveInstance_runsWithoutSandboxIdOfOneParticipant_returnsDistinctEntryNames()
+      throws Exception {
+    TrainingRun firstRun = seeder.run(instance, trainee, levelOf(), TRState.FINISHED, null, false);
+    seeder.run(instance, trainee, levelOf(), TRState.RUNNING, null, false);
+    stubSandboxDefinition();
+    stubRecordedRunEvent(firstRun, "null");
+
+    MvcResult result =
+        call(
+                ADMINISTRATOR_USER_REF_ID,
+                ADMINISTRATOR,
+                get("/exports/training-instances/" + instance.getId()))
+            .andExpect(status().isOk())
+            .andReturn();
+
+    List<String> entryNames = zipEntryNames(result);
+    assertThat(entryNames).doesNotHaveDuplicates();
+    assertThat(entryNames.stream().filter(name -> name.endsWith("-useractions.json")))
+        .hasSize(2);
+  }
+
+  @Test
+  @DisplayName("Archiving an instance adds a per-level console entry for a run that started a level")
+  void archiveInstance_runWithLevelStartedEvent_returnsZipWithPerLevelConsoleEntry()
+      throws Exception {
+    TrainingRun run = seeder.run(instance, trainee, levelOf(), TRState.RUNNING, SANDBOX_ID, false);
+    stubSandboxDefinition();
+    stubRecordedRunEvent(run, "\"" + SANDBOX_ID + "\"", "level_started");
+
+    MvcResult result =
+        call(
+                ADMINISTRATOR_USER_REF_ID,
+                ADMINISTRATOR,
+                get("/exports/training-instances/" + instance.getId()))
+            .andExpect(status().isOk())
+            .andReturn();
+
+    assertThat(zipEntryNames(result))
+        .anyMatch(
+            name ->
+                name.matches(
+                    "logs/run"
+                        + run.getId()
+                        + "-sandbox-"
+                        + SANDBOX_ID
+                        + "-details/level\\d+-useractions\\.json"));
+  }
+
+  private void stubRecordedRunEvent(TrainingRun run) {
+    stubRecordedRunEvent(run, "\"" + SANDBOX_ID + "\"");
+  }
+
+  private void stubRecordedRunEvent(TrainingRun run, String sandboxIdJson) {
+    stubRecordedRunEvent(run, sandboxIdJson, "training_run_started");
+  }
+
+  private void stubRecordedRunEvent(TrainingRun run, String sandboxIdJson, String eventType) {
     String event =
-        ("{\"type\":\"training_run_started\",\"sandbox_id\":\"%s\",\"pool_id\":%d,"
+        ("{\"type\":\"%s\",\"sandbox_id\":%s,\"pool_id\":%d,"
                 + "\"training_definition_id\":%d,\"training_instance_id\":%d,\"training_run_id\":%d,"
                 + "\"training_time\":0,\"actual_score_in_level\":0,\"level\":1,\"level_order\":0,"
                 + "\"user_ref_id\":%d,\"timestamp\":1700000000000,\"total_training_level_score\":0,"
                 + "\"total_assessment_level_score\":0}")
             .formatted(
-                SANDBOX_ID,
+                eventType,
+                sandboxIdJson,
                 POOL_ID,
                 definition.getId(),
                 instance.getId(),
@@ -721,19 +864,6 @@ class ExportImportIT extends AbstractIntegrationTest {
                         + "\"_id\":\"1\",\"_source\":"
                         + event
                         + "}]}}")));
-
-    MvcResult result =
-        call(
-                ADMINISTRATOR_USER_REF_ID,
-                ADMINISTRATOR,
-                get("/exports/training-instances/" + instance.getId()))
-            .andExpect(status().isOk())
-            .andReturn();
-
-    assertThat(zipEntryNames(result))
-        .contains(
-            "training_events/training_run-id" + run.getId() + "-events.json",
-            "logs/sandbox-" + SANDBOX_ID + "-useractions.json");
   }
 
   @Test

@@ -431,7 +431,7 @@ public class ExportImportFacade {
           events.get(0).getSandboxId() == null
               ? run.getParticipantRef().getUserRefId().toString()
               : events.get(0).getSandboxId();
-      writeConsoleCommands(zos, format, sandboxId, consoleCommands);
+      writeConsoleCommands(zos, format, run, sandboxId, consoleCommands);
       writeConsoleCommandsDetails(
           zos, format, trainingInstance, run, sandboxId, levelStartTimestampMapping);
     }
@@ -509,7 +509,7 @@ public class ExportImportFacade {
 
     for (AbstractAuditPOJO event : events) {
       zos.write(format.writeRecord(event));
-      if (event.getType().equals(LevelStarted.class.getCanonicalName())) {
+      if (event.getType().equals(LevelStarted.TYPE)) {
         levelStartTimestampMapping.put(event.getLevel(), event.getTimestamp());
       }
     }
@@ -641,11 +641,12 @@ public class ExportImportFacade {
   }
 
   /**
-   * Writes the given console commands into a single entry named after the sandbox, one record per
-   * command.
+   * Writes the given console commands into a single entry named after the run and the sandbox, one
+   * record per command.
    *
    * @param zos the archive being assembled
    * @param format the format the entries are written in
+   * @param run the run the commands belong to, used to name the entry
    * @param sandboxId the sandbox the commands belong to, used to name the entry
    * @param consoleCommands the commands to write, in the order given
    * @throws IOException when the entry cannot be written
@@ -653,16 +654,26 @@ public class ExportImportFacade {
   private void writeConsoleCommands(
       ZipOutputStream zos,
       ExportFormat format,
+      TrainingRun run,
       String sandboxId,
       List<CommandEventDTO> consoleCommands)
       throws IOException {
     ZipEntry consoleCommandsEntry =
         new ZipEntry(
-            LOGS_FOLDER + "/sandbox-" + sandboxId + "-useractions" + format.getFileExtension());
+            LOGS_FOLDER
+                + "/"
+                + sandboxLogName(run, sandboxId)
+                + "-useractions"
+                + format.getFileExtension());
     zos.putNextEntry(consoleCommandsEntry);
     for (CommandEventDTO command : consoleCommands) {
       zos.write(format.writeRecord(command));
     }
+  }
+
+  /** Names a run's console log entries, which stay distinct when runs share one sandbox. */
+  private static String sandboxLogName(TrainingRun run, String sandboxId) {
+    return "run" + run.getId() + "-sandbox-" + sandboxId;
   }
 
   /**
@@ -702,8 +713,8 @@ public class ExportImportFacade {
       ZipEntry consoleCommandsEntryDetails =
           new ZipEntry(
               LOGS_FOLDER
-                  + "/sandbox-"
-                  + sandboxId
+                  + "/"
+                  + sandboxLogName(run, sandboxId)
                   + "-details"
                   + "/level"
                   + (i + 1)
