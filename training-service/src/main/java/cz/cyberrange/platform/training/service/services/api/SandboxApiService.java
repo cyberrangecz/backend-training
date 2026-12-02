@@ -3,6 +3,7 @@ package cz.cyberrange.platform.training.service.services.api;
 import cz.cyberrange.platform.training.api.exceptions.CustomWebClientException;
 import cz.cyberrange.platform.training.api.exceptions.ForbiddenException;
 import cz.cyberrange.platform.training.api.exceptions.MicroserviceApiException;
+import cz.cyberrange.platform.training.api.exceptions.errors.ApiSubError;
 import cz.cyberrange.platform.training.api.exceptions.errors.PythonApiError;
 import cz.cyberrange.platform.training.api.responses.AllocationUnitInfo;
 import cz.cyberrange.platform.training.api.responses.LockedPoolInfo;
@@ -11,6 +12,7 @@ import cz.cyberrange.platform.training.api.responses.SandboxDefinitionInfo;
 import cz.cyberrange.platform.training.api.responses.SandboxInfo;
 import cz.cyberrange.platform.training.api.responses.Variables;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,6 +31,12 @@ public class SandboxApiService {
 
   /** Header carrying the access token of the training whose pool a trainee allocates in */
   private static final String TRAINING_ACCESS_TOKEN_HEADER = "X-Training-Access-Token";
+
+  private static final String NO_AVAILABLE_SANDBOX_MESSAGE =
+      "There is no available sandbox, wait a minute and try again or ask organizer to allocate more sandboxes.";
+
+  /** Lower-case phrase the sandbox service puts in a refusal for a full pool or a lack of capacity */
+  private static final String CAPACITY_REFUSAL_MARKER = "cannot build";
 
   private WebClient sandboxServiceWebClient;
 
@@ -146,8 +154,7 @@ public class SandboxApiService {
           .block();
     } catch (CustomWebClientException ex) {
       if (ex.getStatusCode().isSameCodeAs(HttpStatus.CONFLICT)) {
-        throw new ForbiddenException(
-            "There is no available sandbox, wait a minute and try again or ask organizer to allocate more sandboxes.");
+        throw new ForbiddenException(NO_AVAILABLE_SANDBOX_MESSAGE);
       }
       throw new MicroserviceApiException(
           "Error when calling Sandbox Service API to get unlocked sandbox from pool (ID: "
@@ -207,7 +214,10 @@ public class SandboxApiService {
    * @param poolId the pool id
    * @param trainingAccessToken the access token of the training instance holding the pool
    * @return the new allocation unit; empty when the user already has an active sandbox in the pool
-   * @throws MicroserviceApiException when the call to the sandbox service fails for another reason
+   * @throws ForbiddenException when the pool is full or the cloud lacks the capacity to build the
+   *     sandbox, which clears once sandboxes are removed
+   * @throws MicroserviceApiException when the call to the sandbox service fails for another reason,
+   *     including a 400 that does not name a full pool or a lack of capacity
    */
   public Optional<AllocationUnitInfo> allocateSandboxForTrainee(
       Long poolId, String trainingAccessToken) {
@@ -230,10 +240,23 @@ public class SandboxApiService {
       if (ex.getStatusCode().isSameCodeAs(HttpStatus.CONFLICT)) {
         return Optional.empty();
       }
+      if (ex.getStatusCode().isSameCodeAs(HttpStatus.BAD_REQUEST)
+          && isCapacityRefusal(ex.getApiSubError())) {
+        LOG.warn(
+            "The sandbox service refused to allocate a sandbox in pool {}: {}",
+            poolId,
+            ex.getApiSubError());
+        throw new ForbiddenException(NO_AVAILABLE_SANDBOX_MESSAGE);
+      }
       throw new MicroserviceApiException(
           "Currently, it is not possible to allocate a sandbox in the pool (ID: " + poolId + ").",
           ex);
     }
+  }
+
+  private static boolean isCapacityRefusal(ApiSubError apiSubError) {
+    return apiSubError != null
+        && apiSubError.getMessage().toLowerCase(Locale.ROOT).contains(CAPACITY_REFUSAL_MARKER);
   }
 
   /**

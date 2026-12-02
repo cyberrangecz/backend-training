@@ -130,7 +130,10 @@ public class TrainingRunsRestController {
       summary = "Delete one training run",
       description =
           "A training administrator, or an organizer of the run, may call it. The run's answers,"
-              + " submissions and recorded events go with it.")
+              + " submissions and recorded events go with it. Once the run is deleted, the sandbox"
+              + " service is asked in the background to remove the run's sandbox by force, which"
+              + " frees the trainee's lock; the delete succeeds whether or not that removal does."
+              + " A removed pool sandbox is not rebuilt, so the pool is one sandbox smaller.")
   @ApiResponses({
     @ApiResponse(responseCode = "200", description = "The run was deleted."),
     @ApiResponse(
@@ -203,7 +206,11 @@ public class TrainingRunsRestController {
               + " instance allocate their own sandboxes, the caller's sandbox is allocated here and"
               + " the run is entered only once it is ready; until then the response carries no"
               + " level, keeps allowAllocate false and lists the caller's sandboxes. A caller who"
-              + " has an active sandbox elsewhere must remove it first.")
+              + " has an active sandbox elsewhere must remove it first. The response reports the"
+              + " state of the run's sandbox in sandboxState, and names the sandbox that blocks"
+              + " the run in blockingSandbox when that state is BLOCKED. A caller whose run is"
+              + " finished gets that run's results. No run is started once the instance has ended,"
+              + " though its access token is accepted for a short while after the end.")
   @ApiResponses({
     @ApiResponse(responseCode = "200", description = "The run's current level and its context."),
     @ApiResponse(
@@ -218,13 +225,15 @@ public class TrainingRunsRestController {
         content = @Content(schema = @Schema(implementation = ApiError.class))),
     @ApiResponse(
         responseCode = "404",
-        description = "No instance is open right now under this access token.",
+        description =
+            "No instance carries this access token, it has not started yet, or it ended more than"
+                + " a short grace period ago. The message tells which.",
         content = @Content(schema = @Schema(implementation = ApiEntityError.class))),
     @ApiResponse(
         responseCode = "409",
         description =
-            "The caller's existing run cannot be resumed, or the training instance has no sandbox"
-                + " pool allocated yet.",
+            "The caller's existing run cannot be resumed, the training instance has ended or has"
+                + " no sandbox pool allocated yet.",
         content = @Content(schema = @Schema(implementation = ApiEntityError.class))),
     @ApiResponse(
         responseCode = "429",
@@ -382,7 +391,7 @@ public class TrainingRunsRestController {
     @ApiResponse(
         responseCode = "409",
         description =
-            "The run is finished or archived, or its current level has not been answered yet.",
+            "The run is finished, or its current level has not been answered yet.",
         content = @Content(schema = @Schema(implementation = ApiEntityError.class)))
   })
   @GetMapping(path = "/{runId}/next-levels", produces = MediaType.APPLICATION_JSON_VALUE)
@@ -419,7 +428,7 @@ public class TrainingRunsRestController {
         content = @Content(schema = @Schema(implementation = ApiEntityError.class))),
     @ApiResponse(
         responseCode = "409",
-        description = "The run is finished or archived.",
+        description = "The run is finished.",
         content = @Content(schema = @Schema(implementation = ApiEntityError.class))),
     @ApiResponse(
         responseCode = "500",
@@ -457,7 +466,7 @@ public class TrainingRunsRestController {
     @ApiResponse(
         responseCode = "409",
         description =
-            "The run is finished or archived, or the hint belongs to another level than its"
+            "The run is finished, or the hint belongs to another level than its"
                 + " current one.",
         content = @Content(schema = @Schema(implementation = ApiEntityError.class)))
   })
@@ -497,7 +506,7 @@ public class TrainingRunsRestController {
     @ApiResponse(
         responseCode = "409",
         description =
-            "The run is finished or archived, or its current level has already been answered.",
+            "The run is finished, or its current level has already been answered.",
         content = @Content(schema = @Schema(implementation = ApiEntityError.class)))
   })
   @PostMapping(path = "/{runId}/is-correct-answer", produces = MediaType.APPLICATION_JSON_VALUE)
@@ -533,7 +542,7 @@ public class TrainingRunsRestController {
     @ApiResponse(
         responseCode = "409",
         description =
-            "The run is finished or archived, or its current level has already been answered.",
+            "The run is finished, or its current level has already been answered.",
         content = @Content(schema = @Schema(implementation = ApiEntityError.class)))
   })
   @PostMapping(path = "/{runId}/is-correct-passkey", produces = MediaType.APPLICATION_JSON_VALUE)
@@ -546,7 +555,7 @@ public class TrainingRunsRestController {
   }
 
   /**
-   * Re-enters an existing training run, refused once the run is finished or archived, its training
+   * Re-enters an existing training run, refused once the run is finished, its training
    * instance has ended, its pool assignment is missing, or its sandbox has been deleted on a
    * non-local instance. When the current level is a training level, the response also carries any
    * solution and hints the participant already took for it.
@@ -563,7 +572,9 @@ public class TrainingRunsRestController {
               + " When trainees of the instance allocate their own sandboxes and the run's sandbox"
               + " is not ready, the response carries no level and lists the caller's sandboxes;"
               + " allowAllocate is then true only when the run has no sandbox, which entering the"
-              + " instance's access token allocates.")
+              + " instance's access token allocates. A run that lost its sandbox gets a replacement"
+              + " allocated, and sandboxState is REPLACED. Every response with a sandbox reports"
+              + " its state in sandboxState.")
   @ApiResponses({
     @ApiResponse(responseCode = "200", description = "The run's current level and its context."),
     @ApiResponse(
@@ -577,7 +588,7 @@ public class TrainingRunsRestController {
     @ApiResponse(
         responseCode = "409",
         description =
-            "The run is finished or archived, its instance has ended, or its sandbox is gone.",
+            "The run is finished, its instance has ended, or its sandbox is gone.",
         content = @Content(schema = @Schema(implementation = ApiEntityError.class)))
   })
   @GetMapping(path = "/{runId}/resumption", produces = MediaType.APPLICATION_JSON_VALUE)
@@ -612,7 +623,7 @@ public class TrainingRunsRestController {
     @ApiResponse(
         responseCode = "409",
         description =
-            "The run is already finished or archived, is not on its last level, or that level"
+            "The run is already finished, is not on its last level, or that level"
                 + " is unanswered.",
         content = @Content(schema = @Schema(implementation = ApiEntityError.class)))
   })
@@ -648,7 +659,7 @@ public class TrainingRunsRestController {
     @ApiResponse(
         responseCode = "409",
         description =
-            "The run is finished or archived, or its current level has already been answered.",
+            "The run is finished, or its current level has already been answered.",
         content = @Content(schema = @Schema(implementation = ApiEntityError.class)))
   })
   @PutMapping(
@@ -687,36 +698,6 @@ public class TrainingRunsRestController {
   public ResponseEntity<UserRefDTO> getParticipant(@PathVariable("runId") Long trainingRunId) {
     UserRefDTO participant = trainingRunFacade.getParticipant(trainingRunId);
     return ResponseEntity.ok(participant);
-  }
-
-  /**
-   * Archive training run.
-   *
-   * @param runId id of training run.
-   * @return the response entity
-   */
-  @Operation(
-      operationId = "archiveTrainingRun",
-      summary = "Archive a training run",
-      description =
-          "A training administrator, or an organizer of the run, may call it. The run's sandbox"
-              + " reference moves to its previous sandbox and is cleared; the sandbox instance"
-              + " itself is kept. Archiving a run that is already archived changes nothing.")
-  @ApiResponses({
-    @ApiResponse(responseCode = "200", description = "The run was archived."),
-    @ApiResponse(
-        responseCode = "400",
-        description = "The run id is not a number.",
-        content = @Content(schema = @Schema(implementation = ApiError.class))),
-    @ApiResponse(
-        responseCode = "404",
-        description = "No training run with this id.",
-        content = @Content(schema = @Schema(implementation = ApiEntityError.class)))
-  })
-  @PatchMapping(path = "/{runId}/archive", produces = MediaType.APPLICATION_JSON_VALUE)
-  public ResponseEntity<Void> archiveTrainingRun(@PathVariable("runId") Long runId) {
-    trainingRunFacade.archiveTrainingRun(runId);
-    return ResponseEntity.ok().build();
   }
 
   /**

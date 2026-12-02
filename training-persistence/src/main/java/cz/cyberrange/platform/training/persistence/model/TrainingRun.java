@@ -96,7 +96,7 @@ public class TrainingRun extends AbstractEntity<Long> {
   @ManyToOne(fetch = FetchType.LAZY, optional = false)
   private TrainingInstance trainingInstance;
 
-  // Identifier of the sandbox currently allocated to this run; cleared once the run is archived.
+  // Identifier of the sandbox currently allocated to this run; cleared once its sandbox is released.
   @Column(name = "sandbox_instance_ref_id", length = 36)
   private String sandboxInstanceRefId;
 
@@ -134,8 +134,8 @@ public class TrainingRun extends AbstractEntity<Long> {
   @CollectionTable(name = "hint_info", joinColumns = @JoinColumn(name = "training_run_id"))
   private Set<HintInfo> hintInfoList = new HashSet<>();
 
-  // Identifier of the sandbox that was allocated to this run before it was archived and its
-  // sandbox given up.
+  // Identifier of the sandbox that was allocated to this run before its sandbox was released or
+  // replaced.
   @Column(name = "previous_sandbox_instance_ref_id", length = 36)
   private String previousSandboxInstanceRefId;
 
@@ -219,7 +219,7 @@ public class TrainingRun extends AbstractEntity<Long> {
   }
 
   /**
-   * Gets completion state of Training run. States are RUNNING, FINISHED, ARCHIVED.
+   * Gets completion state of Training run. States are RUNNING and FINISHED.
    *
    * @return the state
    */
@@ -228,7 +228,7 @@ public class TrainingRun extends AbstractEntity<Long> {
   }
 
   /**
-   * Sets completion state of Training run. States are RUNNING, FINISHED, ARCHIVED.
+   * Sets completion state of Training run. States are RUNNING and FINISHED.
    *
    * @param state the state
    */

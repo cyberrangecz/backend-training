@@ -11,7 +11,9 @@ import cz.cyberrange.platform.training.api.dto.run.AccessTrainingRunDTO;
 import cz.cyberrange.platform.training.api.dto.run.TraineeSandboxDTO;
 import cz.cyberrange.platform.training.api.dto.run.TrainingRunBasicDTO;
 import cz.cyberrange.platform.training.api.enums.LevelType;
+import cz.cyberrange.platform.training.api.enums.SandboxAccessState;
 import cz.cyberrange.platform.training.api.exceptions.EntityConflictException;
+import cz.cyberrange.platform.training.api.exceptions.EntityErrorDetail;
 import cz.cyberrange.platform.training.api.exceptions.MicroserviceApiException;
 import cz.cyberrange.platform.training.api.exceptions.errors.PythonApiError;
 import cz.cyberrange.platform.training.api.responses.SandboxAnswersInfo;
@@ -19,6 +21,7 @@ import cz.cyberrange.platform.training.api.responses.VariantAnswer;
 import cz.cyberrange.platform.training.persistence.model.AbstractLevel;
 import cz.cyberrange.platform.training.persistence.model.AssessmentLevel;
 import cz.cyberrange.platform.training.persistence.model.Hint;
+import cz.cyberrange.platform.training.persistence.model.HintInfo;
 import cz.cyberrange.platform.training.persistence.model.InfoLevel;
 import cz.cyberrange.platform.training.persistence.model.TrainingDefinition;
 import cz.cyberrange.platform.training.persistence.model.TrainingInstance;
@@ -34,8 +37,10 @@ import cz.cyberrange.platform.training.persistence.util.TestDataFactory;
 import cz.cyberrange.platform.training.service.enums.RoleTypeSecurity;
 import cz.cyberrange.platform.training.service.facade.TrainingRunFacade;
 import cz.cyberrange.platform.training.service.mapping.mapstruct.*;
+import cz.cyberrange.platform.training.service.services.BackgroundSandboxCleanup;
 import cz.cyberrange.platform.training.service.services.SecurityService;
 import cz.cyberrange.platform.training.service.services.TraineeSandboxService;
+import cz.cyberrange.platform.training.service.services.TraineeSandboxService.SandboxPreparation;
 import cz.cyberrange.platform.training.service.services.TraineeSandboxService.SandboxReadiness;
 import cz.cyberrange.platform.training.service.services.TrainingRunService;
 import cz.cyberrange.platform.training.service.services.UserService;
@@ -78,6 +83,7 @@ public class TrainingRunFacadeTest {
   @MockitoBean private UserService userService;
   @MockitoBean private AnswersStorageApiService answersStorageApiService;
   @MockitoBean private TraineeSandboxService traineeSandboxService;
+  @MockitoBean private BackgroundSandboxCleanup backgroundSandboxCleanup;
 
   private TrainingRun trainingRun1, trainingRun2;
   private Hint hint;
@@ -101,7 +107,8 @@ public class TrainingRunFacadeTest {
             trainingRunMapper,
             levelMapper,
             hintMapper,
-            traineeSandboxService);
+            traineeSandboxService,
+            backgroundSandboxCleanup);
 
     participant = new UserRef();
     participant.setUserRefId(5L);
@@ -197,8 +204,87 @@ public class TrainingRunFacadeTest {
     given(trainingRunService.findRunningTrainingRunOfUser(anyString(), anyLong()))
         .willReturn(Optional.of(trainingRun1));
     given(trainingRunService.resumeTrainingRun(anyLong())).willReturn(trainingRun1);
+    given(traineeSandboxService.findReadinessOfAllocatedSandbox(trainingRun1))
+        .willReturn(SandboxReadiness.READY);
     trainingRunFacade.accessTrainingRun("password");
     then(trainingRunService).should().resumeTrainingRun(anyLong());
+  }
+
+  @Test
+  public void accessTrainingRunWithCompletedRunReturnsItWithoutCreatingRun() {
+    given(trainingRunService.getTrainingInstanceForParticularAccessToken(anyString()))
+        .willReturn(trainingInstance);
+    given(securityService.getUserRefIdFromUserAndGroup()).willReturn(1L);
+    given(trainingRunService.findRunningTrainingRunOfUser(anyString(), anyLong()))
+        .willReturn(Optional.empty());
+    given(trainingRunService.findLatestCompletedTrainingRunOfUser("password", 1L))
+        .willReturn(Optional.of(trainingRun1));
+
+    AccessTrainingRunDTO result = trainingRunFacade.accessTrainingRun("password");
+
+    assertTrue(result.isRunCompleted());
+    assertEquals(trainingRun1.getId(), result.getTrainingRunID());
+    assertNull(result.getAbstractLevelDTO());
+    then(trainingRunService).should(never()).createTrainingRun(any(), anyLong());
+    then(trainingRunService).should(never()).assignSandbox(any(), anyLong());
+  }
+
+  @Test
+  public void accessTrainingRunPrefersRunningRunOverCompletedRun() {
+    given(trainingRunService.getTrainingInstanceForParticularAccessToken(anyString()))
+        .willReturn(trainingInstance);
+    given(securityService.getUserRefIdFromUserAndGroup()).willReturn(1L);
+    given(trainingRunService.findRunningTrainingRunOfUser(anyString(), anyLong()))
+        .willReturn(Optional.of(trainingRun1));
+    given(trainingRunService.resumeTrainingRun(anyLong())).willReturn(trainingRun1);
+    given(traineeSandboxService.findReadinessOfAllocatedSandbox(trainingRun1))
+        .willReturn(SandboxReadiness.READY);
+
+    AccessTrainingRunDTO result = trainingRunFacade.accessTrainingRun("password");
+
+    assertFalse(result.isRunCompleted());
+    then(trainingRunService).should(never()).findLatestCompletedTrainingRunOfUser(any(), any());
+  }
+
+  @Test
+  public void accessTrainingRunWithCompletedRunDescribesTheInstance() {
+    trainingInstance.setLocalEnvironment(true);
+    trainingInstance.setShowStepperBar(true);
+    trainingInstance.setBackwardMode(true);
+    given(trainingRunService.getTrainingInstanceForParticularAccessToken(anyString()))
+        .willReturn(trainingInstance);
+    given(securityService.getUserRefIdFromUserAndGroup()).willReturn(1L);
+    given(trainingRunService.findUnfinishedTrainingRunOfUser(anyString(), anyLong()))
+        .willReturn(Optional.empty());
+    given(trainingRunService.findLatestCompletedTrainingRunOfUser("password", 1L))
+        .willReturn(Optional.of(trainingRun1));
+
+    AccessTrainingRunDTO result = trainingRunFacade.accessTrainingRun("password");
+
+    assertEquals(trainingInstance.getId(), result.getInstanceId());
+    assertEquals(trainingDefinition.getId(), result.getDefinitionId());
+    assertEquals(trainingInstance.getTitle(), result.getTrainingInstanceTitle());
+    assertTrue(result.isShowStepperBar());
+    assertTrue(result.isBackwardMode());
+    assertTrue(result.isLocalEnvironment());
+    assertNull(result.getSandboxState());
+    assertNull(result.getActiveSandboxes());
+  }
+
+  @Test
+  public void accessTrainingRunWithOwnSandboxAndCompletedRunReturnsItWithoutAllocating() {
+    givenTraineeAllocation();
+    given(trainingRunService.findUnfinishedTrainingRunOfUser("password", 1L))
+        .willReturn(Optional.empty());
+    given(trainingRunService.findLatestCompletedTrainingRunOfUser("password", 1L))
+        .willReturn(Optional.of(trainingRun1));
+
+    AccessTrainingRunDTO result = trainingRunFacade.accessTrainingRun("password");
+
+    assertTrue(result.isRunCompleted());
+    assertEquals(trainingRun1.getId(), result.getTrainingRunID());
+    then(traineeSandboxService).should(never()).canProvideSandbox(anyString(), any());
+    then(trainingRunService).should(never()).createTrainingRun(any(), anyLong());
   }
 
   @Test
@@ -211,7 +297,7 @@ public class TrainingRunFacadeTest {
         .willReturn(true);
     given(trainingRunService.createTrainingRun(trainingInstance, 1L)).willReturn(trainingRun1);
     given(traineeSandboxService.prepareSandbox(trainingRun1, "sub"))
-        .willReturn(SandboxReadiness.NOT_READY);
+        .willReturn(new SandboxPreparation(SandboxReadiness.PREPARING, false));
     given(traineeSandboxService.findOwnSandboxes("sub")).willReturn(ownSandboxes);
 
     AccessTrainingRunDTO result = trainingRunFacade.accessTrainingRun("password");
@@ -238,7 +324,7 @@ public class TrainingRunFacadeTest {
         .willReturn(true);
     given(trainingRunService.createTrainingRun(trainingInstance, 1L)).willReturn(trainingRun1);
     given(traineeSandboxService.prepareSandbox(trainingRun1, "sub"))
-        .willReturn(SandboxReadiness.NOT_READY);
+        .willReturn(new SandboxPreparation(SandboxReadiness.PREPARING, false));
     given(traineeSandboxService.findOwnSandboxes("sub"))
         .willThrow(
             new MicroserviceApiException(
@@ -275,7 +361,7 @@ public class TrainingRunFacadeTest {
     given(trainingRunService.findUnfinishedTrainingRunOfUser("password", 1L))
         .willReturn(Optional.of(trainingRun1));
     given(traineeSandboxService.prepareSandbox(trainingRun1, "sub"))
-        .willReturn(SandboxReadiness.NOT_READY);
+        .willReturn(new SandboxPreparation(SandboxReadiness.PREPARING, false));
 
     AccessTrainingRunDTO result = trainingRunFacade.accessTrainingRun("password");
 
@@ -291,7 +377,7 @@ public class TrainingRunFacadeTest {
     given(trainingRunService.findUnfinishedTrainingRunOfUser("password", 1L))
         .willReturn(Optional.of(trainingRun1));
     given(traineeSandboxService.prepareSandbox(trainingRun1, "sub"))
-        .willReturn(SandboxReadiness.FIRST_READY);
+        .willReturn(new SandboxPreparation(SandboxReadiness.FIRST_READY, false));
 
     AccessTrainingRunDTO result = trainingRunFacade.accessTrainingRun("password");
 
@@ -307,7 +393,7 @@ public class TrainingRunFacadeTest {
     given(trainingRunService.findUnfinishedTrainingRunOfUser("password", 1L))
         .willReturn(Optional.of(trainingRun1));
     given(traineeSandboxService.prepareSandbox(trainingRun1, "sub"))
-        .willReturn(SandboxReadiness.READY);
+        .willReturn(new SandboxPreparation(SandboxReadiness.READY, false));
     given(trainingRunService.resumeTrainingRun(trainingRun1.getId())).willReturn(trainingRun1);
 
     AccessTrainingRunDTO result = trainingRunFacade.accessTrainingRun("password");
@@ -318,14 +404,188 @@ public class TrainingRunFacadeTest {
   }
 
   @Test
-  public void accessTrainingRunAfterInstanceEnded() {
+  public void accessTrainingRunStartsNoRunAfterInstanceEnded() {
     givenTraineeAllocation();
-    trainingInstance.setEndTime(LocalDateTime.now(Clock.systemUTC()).minusMinutes(1));
+    given(trainingRunService.findUnfinishedTrainingRunOfUser("password", 1L))
+        .willReturn(Optional.empty());
+    given(trainingRunService.findLatestCompletedTrainingRunOfUser("password", 1L))
+        .willReturn(Optional.empty());
+    willThrow(instanceEnded()).given(trainingRunService).checkTrainingInstanceNotEnded(trainingInstance);
+
+    assertThrows(
+        EntityConflictException.class, () -> trainingRunFacade.accessTrainingRun("password"));
+
+    then(trainingRunService).should(never()).createTrainingRun(any(), anyLong());
+    then(traineeSandboxService).should(never()).prepareSandbox(any(), anyString());
+  }
+
+  @Test
+  public void accessTrainingRunResumesNoRunAfterInstanceEnded() {
+    givenTraineeAllocation();
+    given(trainingRunService.findUnfinishedTrainingRunOfUser("password", 1L))
+        .willReturn(Optional.of(trainingRun1));
+    willThrow(instanceEnded()).given(trainingRunService).checkTrainingRunResumable(trainingRun1);
 
     assertThrows(
         EntityConflictException.class, () -> trainingRunFacade.accessTrainingRun("password"));
 
     then(traineeSandboxService).should(never()).prepareSandbox(any(), anyString());
+  }
+
+  @Test
+  public void accessTrainingRunStartsNoManagedRunAfterInstanceEnded() {
+    given(trainingRunService.getTrainingInstanceForParticularAccessToken(anyString()))
+        .willReturn(trainingInstance);
+    given(securityService.getUserRefIdFromUserAndGroup()).willReturn(1L);
+    given(trainingRunService.findRunningTrainingRunOfUser(anyString(), anyLong()))
+        .willReturn(Optional.empty());
+    given(trainingRunService.findLatestCompletedTrainingRunOfUser("password", 1L))
+        .willReturn(Optional.empty());
+    willThrow(instanceEnded()).given(trainingRunService).checkTrainingInstanceNotEnded(trainingInstance);
+
+    assertThrows(
+        EntityConflictException.class, () -> trainingRunFacade.accessTrainingRun("password"));
+
+    then(trainingRunService)
+        .should(never())
+        .trAcquisitionLockToPreventManyRequestsFromSameUser(anyLong(), anyLong(), anyString());
+    then(trainingRunService).should(never()).createTrainingRun(any(), anyLong());
+  }
+
+  @Test
+  public void accessTrainingRunInGraceShowsResultsOfFinishedRunOnOwnPath() {
+    givenTraineeAllocation();
+    given(trainingRunService.findUnfinishedTrainingRunOfUser("password", 1L))
+        .willReturn(Optional.empty());
+    trainingRun2.setTrainingInstance(trainingInstance);
+    given(trainingRunService.findLatestCompletedTrainingRunOfUser("password", 1L))
+        .willReturn(Optional.of(trainingRun2));
+
+    AccessTrainingRunDTO result = trainingRunFacade.accessTrainingRun("password");
+
+    assertTrue(result.isRunCompleted());
+    assertNull(result.getSandboxState());
+    then(trainingRunService).should(never()).checkTrainingInstanceNotEnded(any());
+    then(traineeSandboxService).should().removeSandboxOfFinishedRun(trainingRun2);
+  }
+
+  @Test
+  public void accessTrainingRunWithBlockedOwnSandboxNamesTheBlockingSandbox() {
+    TraineeSandboxDTO blockingSandbox = new TraineeSandboxDTO();
+    blockingSandbox.setTrainingInstanceTitle("Other training");
+    blockingSandbox.setBuilding(true);
+    givenTraineeAllocation();
+    given(trainingRunService.findUnfinishedTrainingRunOfUser("password", 1L))
+        .willReturn(Optional.empty());
+    given(traineeSandboxService.canProvideSandbox("sub", trainingInstance.getPoolId()))
+        .willReturn(false);
+    given(traineeSandboxService.findBlockingSandbox("sub")).willReturn(Optional.of(blockingSandbox));
+
+    AccessTrainingRunDTO result = trainingRunFacade.accessTrainingRun("password");
+
+    assertEquals(SandboxAccessState.BLOCKED, result.getSandboxState());
+    assertEquals(blockingSandbox, result.getBlockingSandbox());
+  }
+
+  @Test
+  public void accessTrainingRunWithReplacedOwnSandboxSaysSo() {
+    givenTraineeAllocation();
+    given(trainingRunService.findUnfinishedTrainingRunOfUser("password", 1L))
+        .willReturn(Optional.of(trainingRun1));
+    given(traineeSandboxService.prepareSandbox(trainingRun1, "sub"))
+        .willReturn(new SandboxPreparation(SandboxReadiness.PREPARING, true));
+
+    AccessTrainingRunDTO result = trainingRunFacade.accessTrainingRun("password");
+
+    assertEquals(SandboxAccessState.REPLACED, result.getSandboxState());
+    assertNull(result.getAbstractLevelDTO());
+  }
+
+  @Test
+  public void accessTrainingRunInReadyOwnSandboxCarriesTakenHintsAndSolution() {
+    givenTraineeAllocation();
+    trainingRun1.setSolutionTaken(true);
+    trainingRun1.addHintInfo(new HintInfo(trainingLevel.getId(), 1L, "Hint title", "Hint text", 0));
+    trainingRun1.addHintInfo(new HintInfo(trainingLevel.getId() + 10, 2L, "Other", "Other", 0));
+    given(trainingRunService.findUnfinishedTrainingRunOfUser("password", 1L))
+        .willReturn(Optional.of(trainingRun1));
+    given(traineeSandboxService.prepareSandbox(trainingRun1, "sub"))
+        .willReturn(new SandboxPreparation(SandboxReadiness.READY, false));
+    given(trainingRunService.resumeTrainingRun(trainingRun1.getId())).willReturn(trainingRun1);
+
+    AccessTrainingRunDTO result = trainingRunFacade.accessTrainingRun("password");
+
+    assertEquals(trainingLevel.getSolution(), result.getTakenSolution());
+    assertEquals(1, result.getTakenHints().size());
+    assertEquals("Hint title", result.getTakenHints().get(0).getTitle());
+    assertEquals(SandboxAccessState.READY, result.getSandboxState());
+  }
+
+  @Test
+  public void accessTrainingRunInManagedPoolCarriesTakenHintsAndSandboxState() {
+    given(trainingRunService.getTrainingInstanceForParticularAccessToken(anyString()))
+        .willReturn(trainingInstance);
+    given(securityService.getUserRefIdFromUserAndGroup()).willReturn(1L);
+    trainingRun1.addHintInfo(new HintInfo(trainingLevel.getId(), 1L, "Hint title", "Hint text", 0));
+    given(trainingRunService.findRunningTrainingRunOfUser(anyString(), anyLong()))
+        .willReturn(Optional.of(trainingRun1));
+    given(trainingRunService.resumeTrainingRun(anyLong())).willReturn(trainingRun1);
+    given(traineeSandboxService.findReadinessOfAllocatedSandbox(trainingRun1))
+        .willReturn(SandboxReadiness.NONE);
+
+    AccessTrainingRunDTO result = trainingRunFacade.accessTrainingRun("password");
+
+    assertEquals(1, result.getTakenHints().size());
+    assertEquals(SandboxAccessState.MISSING, result.getSandboxState());
+  }
+
+  @Test
+  public void accessTrainingRunInLocalEnvironmentResumesTheRunWithoutSandbox() {
+    trainingInstance.setLocalEnvironment(true);
+    given(trainingRunService.getTrainingInstanceForParticularAccessToken(anyString()))
+        .willReturn(trainingInstance);
+    given(securityService.getUserRefIdFromUserAndGroup()).willReturn(1L);
+    given(trainingRunService.findUnfinishedTrainingRunOfUser("password", 1L))
+        .willReturn(Optional.of(trainingRun1));
+    given(trainingRunService.resumeTrainingRun(anyLong())).willReturn(trainingRun1);
+
+    AccessTrainingRunDTO result = trainingRunFacade.accessTrainingRun("password");
+
+    then(trainingRunService).should().resumeTrainingRun(trainingRun1.getId());
+    then(trainingRunService).should(never()).findRunningTrainingRunOfUser(anyString(), anyLong());
+    assertNull(result.getSandboxState());
+  }
+
+  @Test
+  public void resumeTrainingRunReplacesMissingSandboxOfOwnRun() {
+    givenResumeWithTraineeAllocation(SandboxReadiness.NONE);
+    given(securityService.getUserRefIdFromUserAndGroup()).willReturn(participant.getUserRefId());
+    given(securityService.getOidcSub()).willReturn("sub");
+    given(traineeSandboxService.prepareSandbox(trainingRun1, "sub"))
+        .willReturn(new SandboxPreparation(SandboxReadiness.PREPARING, true));
+
+    AccessTrainingRunDTO result = trainingRunFacade.resumeTrainingRun(trainingRun1.getId());
+
+    assertEquals(SandboxAccessState.REPLACED, result.getSandboxState());
+    assertNull(result.getAbstractLevelDTO());
+    assertFalse(result.isAllowAllocate());
+    then(traineeSandboxService).should(never()).refreshSandbox(any());
+  }
+
+  @Test
+  public void resumeTrainingRunOfAnotherTraineeOnlyRefreshesSandbox() {
+    givenResumeWithTraineeAllocation(SandboxReadiness.NONE);
+    given(securityService.getUserRefIdFromUserAndGroup()).willReturn(participant.getUserRefId() + 1);
+
+    AccessTrainingRunDTO result = trainingRunFacade.resumeTrainingRun(trainingRun1.getId());
+
+    assertEquals(SandboxAccessState.MISSING, result.getSandboxState());
+    then(traineeSandboxService).should(never()).prepareSandbox(any(), anyString());
+  }
+
+  private static EntityConflictException instanceEnded() {
+    return new EntityConflictException(
+        new EntityErrorDetail(TrainingInstance.class, "id", Long.class, 1L, "ended"));
   }
 
   @Test
@@ -340,11 +600,12 @@ public class TrainingRunFacadeTest {
     then(trainingRunService).should(never()).resumeTrainingRun(anyLong());
     assertNull(result.getAbstractLevelDTO());
     assertTrue(result.isAllowAllocate());
+    assertEquals(SandboxAccessState.MISSING, result.getSandboxState());
   }
 
   @Test
   public void resumeTrainingRunWhileOwnSandboxIsBuilt() {
-    givenResumeWithTraineeAllocation(SandboxReadiness.NOT_READY);
+    givenResumeWithTraineeAllocation(SandboxReadiness.PREPARING);
 
     AccessTrainingRunDTO result = trainingRunFacade.resumeTrainingRun(trainingRun1.getId());
 
@@ -402,6 +663,17 @@ public class TrainingRunFacadeTest {
         .willReturn(trainingRun1);
     trainingRunFacade.deleteTrainingRun(trainingRun1.getId(), true);
     then(trainingRunService).should().deleteTrainingRun(trainingRun1.getId(), true, true);
+  }
+
+  @Test
+  public void deleteTrainingRunAsksForRemovalOfItsSandbox() {
+    trainingRun1.setSandboxInstanceAllocationId(7);
+    given(trainingRunService.deleteTrainingRun(trainingRun1.getId(), true, true))
+        .willReturn(trainingRun1);
+
+    trainingRunFacade.deleteTrainingRun(trainingRun1.getId(), true);
+
+    then(backgroundSandboxCleanup).should().requestRemoval(trainingRun1.getId(), 7);
   }
 
   @Test

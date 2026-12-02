@@ -372,12 +372,12 @@ public class TestDataFactory {
           true,
           "4L",
           0);
-  private TrainingRun archivedRun =
+  private TrainingRun secondFinishedRun =
       generateTrainingRun(
           LocalDateTime.now(Clock.systemUTC()).minusHours(20),
           LocalDateTime.now(Clock.systemUTC()).minusHours(10),
           "logReference3",
-          TRState.ARCHIVED,
+          TRState.FINISHED,
           0,
           false,
           "5L",
@@ -639,8 +639,8 @@ public class TestDataFactory {
     return clone(finishedRun, TrainingRun.class);
   }
 
-  public TrainingRun getArchivedRun() {
-    return clone(archivedRun, TrainingRun.class);
+  public TrainingRun getSecondFinishedRun() {
+    return clone(secondFinishedRun, TrainingRun.class);
   }
 
   public TrainingDefinitionCreateDTO getTrainingDefinitionCreateDTO() {

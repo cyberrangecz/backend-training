@@ -17,7 +17,7 @@ import lombok.Setter;
  * training run. The unique constraint on participant and instance is what makes a duplicate insert
  * fail; the caller that hits that failure surfaces it as a request to resume the existing run
  * rather than start another one. The row is deleted once the attempt resolves: by the run reaching
- * a finished or archived state, by the run being deleted, or by the calling request failing
+ * a finished state, by the run being deleted, or by the calling request failing
  * outright.
  */
 @Getter

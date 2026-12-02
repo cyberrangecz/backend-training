@@ -369,10 +369,10 @@ public class TrainingInstanceServiceTest {
   //        trainingInstanceService.unlockPool(trainingInstance1.getPoolId());
   //    }
 
-  @ParameterizedTest(name = "isActive={0}, requested sort={1}")
-  @MethodSource("runFiltersWithRequestedAndAppliedSort")
+  @ParameterizedTest(name = "requested sort={0}")
+  @MethodSource("requestedAndAppliedSort")
   public void findTrainingRunsByTrainingInstance_appliesRequestedSortOrStartTimeDefault(
-      Boolean isActive, Sort requestedSort, Sort appliedSort) {
+      Sort requestedSort, Sort appliedSort) {
     Page<TrainingRun> page = new PageImpl<>(List.of(trainingRun1, trainingRun2));
     AtomicReference<Pageable> queriedPageable = new AtomicReference<>();
     Answer<Page<TrainingRun>> recordPageable =
@@ -384,27 +384,20 @@ public class TrainingInstanceServiceTest {
         .willReturn(Optional.of(trainingInstance1));
     given(trainingRunRepository.findAllByTrainingInstanceId(anyLong(), any(Pageable.class)))
         .willAnswer(recordPageable);
-    given(trainingRunRepository.findAllActiveByTrainingInstanceId(anyLong(), any(Pageable.class)))
-        .willAnswer(recordPageable);
-    given(trainingRunRepository.findAllInactiveByTrainingInstanceId(anyLong(), any(Pageable.class)))
-        .willAnswer(recordPageable);
 
     Page<TrainingRun> pr =
         trainingInstanceService.findTrainingRunsByTrainingInstance(
-            trainingInstance1.getId(), isActive, PageRequest.of(0, 2, requestedSort));
+            trainingInstance1.getId(), PageRequest.of(0, 2, requestedSort));
 
     assertEquals(2, pr.getTotalElements());
     assertEquals(appliedSort, queriedPageable.get().getSort());
   }
 
-  private static Stream<Arguments> runFiltersWithRequestedAndAppliedSort() {
+  private static Stream<Arguments> requestedAndAppliedSort() {
     Sort requestedSort = Sort.by(Sort.Direction.DESC, "endTime");
-    return Stream.of(null, true, false)
-        .flatMap(
-            isActive ->
-                Stream.of(
-                    Arguments.of(isActive, Sort.unsorted(), Sort.by("startTime")),
-                    Arguments.of(isActive, requestedSort, requestedSort)));
+    return Stream.of(
+        Arguments.of(Sort.unsorted(), Sort.by("startTime")),
+        Arguments.of(requestedSort, requestedSort));
   }
 
   @Test
@@ -413,7 +406,7 @@ public class TrainingInstanceServiceTest {
         EntityNotFoundException.class,
         () ->
             trainingInstanceService.findTrainingRunsByTrainingInstance(
-                10L, null, PageRequest.of(0, 2)));
+                10L, PageRequest.of(0, 2)));
   }
 
   @AfterEach

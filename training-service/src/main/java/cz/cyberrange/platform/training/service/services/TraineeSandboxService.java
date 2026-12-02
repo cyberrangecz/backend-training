@@ -1,6 +1,7 @@
 package cz.cyberrange.platform.training.service.services;
 
 import cz.cyberrange.platform.training.api.dto.run.TraineeSandboxDTO;
+import cz.cyberrange.platform.training.api.enums.SandboxAccessState;
 import cz.cyberrange.platform.training.api.exceptions.EntityErrorDetail;
 import cz.cyberrange.platform.training.api.exceptions.ForbiddenException;
 import cz.cyberrange.platform.training.api.exceptions.MicroserviceApiException;
@@ -21,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
@@ -55,13 +57,45 @@ public class TraineeSandboxService {
   /** How far the sandbox of a training run is from being ready to work in */
   public enum SandboxReadiness {
     /** The run's sandbox is ready, and it was assigned to the run before */
-    READY,
+    READY(SandboxAccessState.READY),
     /** The run's first sandbox has just become ready and is now assigned to the run */
-    FIRST_READY,
-    /** The run's sandbox is being built or removed, or it failed and must be removed */
-    NOT_READY,
+    FIRST_READY(SandboxAccessState.READY),
+    /** The run's sandbox is being built */
+    PREPARING(SandboxAccessState.PREPARING),
+    /** Building or removing the run's sandbox failed, so it must be removed */
+    FAILED(SandboxAccessState.FAILED),
+    /** The run's sandbox is being removed */
+    REMOVING(SandboxAccessState.REMOVING),
+    /** The run has no sandbox, and another sandbox of the trainee keeps one from being allocated */
+    BLOCKED(SandboxAccessState.BLOCKED),
     /** The run has no sandbox */
-    NONE
+    NONE(SandboxAccessState.MISSING);
+
+    private final SandboxAccessState accessState;
+
+    SandboxReadiness(SandboxAccessState accessState) {
+      this.accessState = accessState;
+    }
+
+    /** The state a trainee is told about the sandbox when this is its readiness */
+    public SandboxAccessState accessState() {
+      return accessState;
+    }
+  }
+
+  /**
+   * The outcome of {@link #prepareSandbox}.
+   *
+   * @param readiness how far the run's sandbox is from being ready
+   * @param replacedMissingSandbox true when the run's earlier sandbox is gone and a replacement was
+   *     allocated or adopted by the call
+   */
+  public record SandboxPreparation(SandboxReadiness readiness, boolean replacedMissingSandbox) {
+
+    /** The state a trainee is told about the run's sandbox */
+    public SandboxAccessState accessState() {
+      return replacedMissingSandbox ? SandboxAccessState.REPLACED : readiness.accessState();
+    }
   }
 
   /**
@@ -187,13 +221,14 @@ public class TraineeSandboxService {
       trainingRunRepository.save(trainingRun);
       return SandboxReadiness.NONE;
     }
+    SandboxReadiness unitReadiness = readinessOf(unit.get());
     if (unit.get().getCleanupRequest() != null) {
       releaseSandbox(trainingRun);
       trainingRunRepository.save(trainingRun);
-      return SandboxReadiness.NOT_READY;
+      return unitReadiness;
     }
-    if (!isReady(unit.get())) {
-      return SandboxReadiness.NOT_READY;
+    if (unitReadiness != SandboxReadiness.READY) {
+      return unitReadiness;
     }
     String sandboxId = unit.get().getSandboxId();
     if (sandboxId.equals(trainingRun.getSandboxInstanceRefId())) {
@@ -221,12 +256,18 @@ public class TraineeSandboxService {
    *
    * @param trainingRun the training run of the logged in user
    * @param userSub the OIDC subject of the logged in user
-   * @return how far the run's sandbox is from being ready; never {@link SandboxReadiness#NONE}
+   * @return how far the run's sandbox is from being ready, never {@link SandboxReadiness#NONE},
+   *     and whether a replacement took the place of a sandbox the run lost
+   * @throws ForbiddenException when the pool is full or the cloud lacks the capacity to build a
+   *     sandbox
    */
-  public SandboxReadiness prepareSandbox(TrainingRun trainingRun, String userSub) {
+  public SandboxPreparation prepareSandbox(TrainingRun trainingRun, String userSub) {
+    boolean hadReadySandbox =
+        trainingRun.getSandboxInstanceRefId() != null
+            || trainingRun.getPreviousSandboxInstanceRefId() != null;
     SandboxReadiness readiness = refreshSandbox(trainingRun);
     if (readiness != SandboxReadiness.NONE) {
-      return readiness;
+      return new SandboxPreparation(readiness, false);
     }
     List<AllocationUnitInfo> activeUnits = findActiveUnits(userSub);
     Optional<AllocationUnitInfo> unusedUnit =
@@ -234,17 +275,25 @@ public class TraineeSandboxService {
     if (unusedUnit.isPresent()) {
       trainingRun.setSandboxInstanceAllocationId(unusedUnit.get().getId());
       trainingRunRepository.save(trainingRun);
-      readiness = refreshSandbox(trainingRun);
-    } else if (activeUnits.isEmpty()) {
-      allocateSandbox(trainingRun);
+      return new SandboxPreparation(orPreparing(refreshSandbox(trainingRun)), hadReadySandbox);
     }
-    return readiness == SandboxReadiness.NONE ? SandboxReadiness.NOT_READY : readiness;
+    if (!activeUnits.isEmpty()) {
+      return new SandboxPreparation(SandboxReadiness.BLOCKED, false);
+    }
+    allocateSandbox(trainingRun);
+    boolean allocated = trainingRun.getSandboxInstanceAllocationId() != null;
+    return new SandboxPreparation(SandboxReadiness.PREPARING, hadReadySandbox && allocated);
+  }
+
+  private static SandboxReadiness orPreparing(SandboxReadiness readiness) {
+    return readiness == SandboxReadiness.NONE ? SandboxReadiness.PREPARING : readiness;
   }
 
   /**
    * Asks the sandbox service to remove the sandbox of a finished training run, so that it does not
-   * keep the trainee from getting another one. A sandbox the organizer allocated, or one the call
-   * fails to remove, is left to the cleanup job and the trainee.
+   * keep the trainee from getting another one. Calling it again retries a removal that failed and
+   * does nothing while one is running or once the sandbox is gone. A sandbox the organizer
+   * allocated, or one the call fails to remove, is left to the cleanup job and the trainee.
    *
    * @param trainingRun the finished training run
    */
@@ -317,11 +366,53 @@ public class TraineeSandboxService {
    * @return the user's sandboxes
    */
   public List<TraineeSandboxDTO> findOwnSandboxes(String userSub) {
-    List<AllocationUnitInfo> units = sandboxApiService.findAllocationUnitsCreatedBy(userSub);
+    return describe(sandboxApiService.findAllocationUnitsCreatedBy(userSub));
+  }
+
+  /**
+   * Finds the sandbox of the user that keeps another one from being allocated: their first active
+   * sandbox. The sandbox service lets a trainee hold one active sandbox per pool, and this service
+   * lets them hold one across all pools.
+   *
+   * @param userSub the OIDC subject of the user
+   * @return the blocking sandbox with the training instance and run it belongs to; empty when the
+   *     user has no active sandbox
+   */
+  public Optional<TraineeSandboxDTO> findBlockingSandbox(String userSub) {
+    List<AllocationUnitInfo> activeUnits = findActiveUnits(userSub);
+    return describe(activeUnits.stream().limit(1).toList()).stream().findFirst();
+  }
+
+  /**
+   * Finds the state of the sandbox an organizer allocated to a training run, as far as the logged
+   * in user may see it. The sandbox service shows a trainee only the units they allocated
+   * themselves, so a sandbox that exists reads as {@link SandboxReadiness#READY} here, and only a
+   * sandbox that is gone reads as {@link SandboxReadiness#NONE}.
+   *
+   * @param trainingRun the training run
+   * @return the readiness of the run's sandbox, never {@link SandboxReadiness#FIRST_READY}
+   */
+  public SandboxReadiness findReadinessOfAllocatedSandbox(TrainingRun trainingRun) {
+    Integer unitId = trainingRun.getSandboxInstanceAllocationId();
+    if (unitId == null) {
+      return SandboxReadiness.READY;
+    }
+    try {
+      return sandboxApiService
+          .findAllocationUnit(unitId)
+          .map(TraineeSandboxService::readinessOf)
+          .orElse(SandboxReadiness.NONE);
+    } catch (MicroserviceApiException | WebClientException ex) {
+      log.debug("Could not read allocation unit {}, taking its sandbox as ready", unitId, ex);
+      return SandboxReadiness.READY;
+    }
+  }
+
+  private List<TraineeSandboxDTO> describe(List<AllocationUnitInfo> units) {
     if (units.isEmpty()) {
       return List.of();
     }
-    Map<Integer, TrainingInstance> instancesByUnitId =
+    Map<Integer, TrainingRun> runsByUnitId =
         trainingRunRepository
             .findAllBySandboxInstanceAllocationIds(
                 units.stream().map(AllocationUnitInfo::getId).toList())
@@ -329,10 +420,10 @@ public class TraineeSandboxService {
             .collect(
                 Collectors.toMap(
                     TrainingRun::getSandboxInstanceAllocationId,
-                    TrainingRun::getTrainingInstance,
+                    Function.identity(),
                     (kept, ignored) -> kept));
     return units.stream()
-        .map(unit -> toTraineeSandboxDTO(unit, instancesByUnitId.get(unit.getId())))
+        .map(unit -> toTraineeSandboxDTO(unit, runsByUnitId.get(unit.getId())))
         .toList();
   }
 
@@ -378,7 +469,7 @@ public class TraineeSandboxService {
   }
 
   private static TraineeSandboxDTO toTraineeSandboxDTO(
-      AllocationUnitInfo unit, TrainingInstance trainingInstance) {
+      AllocationUnitInfo unit, TrainingRun trainingRun) {
     TraineeSandboxDTO sandbox = new TraineeSandboxDTO();
     sandbox.setId(unit.getId());
     sandbox.setPoolId(unit.getPoolId());
@@ -387,9 +478,11 @@ public class TraineeSandboxService {
     sandbox.setAllocationRequest(unit.getAllocationRequest());
     sandbox.setCleanupRequest(unit.getCleanupRequest());
     sandbox.setAllowRemove(isRemovable(unit));
-    if (trainingInstance != null) {
-      sandbox.setTrainingInstanceId(trainingInstance.getId());
-      sandbox.setTrainingInstanceTitle(trainingInstance.getTitle());
+    sandbox.setBuilding(readinessOf(unit) == SandboxReadiness.PREPARING);
+    if (trainingRun != null) {
+      sandbox.setTrainingRunId(trainingRun.getId());
+      sandbox.setTrainingInstanceId(trainingRun.getTrainingInstance().getId());
+      sandbox.setTrainingInstanceTitle(trainingRun.getTrainingInstance().getTitle());
     }
     return sandbox;
   }
@@ -401,6 +494,22 @@ public class TraineeSandboxService {
   static boolean isActive(AllocationUnitInfo unit) {
     return !anyStage(unit.getAllocationRequest(), STAGE_FAILED)
         && (unit.getCleanupRequest() == null || isRunning(unit.getCleanupRequest()));
+  }
+
+  /**
+   * How far the unit's sandbox is from being ready, judged by the unit alone: being removed, failed
+   * to build or remove, being built, or ready.
+   */
+  static SandboxReadiness readinessOf(AllocationUnitInfo unit) {
+    if (unit.getCleanupRequest() != null) {
+      return isRunning(unit.getCleanupRequest())
+          ? SandboxReadiness.REMOVING
+          : SandboxReadiness.FAILED;
+    }
+    if (anyStage(unit.getAllocationRequest(), STAGE_FAILED)) {
+      return SandboxReadiness.FAILED;
+    }
+    return isReady(unit) ? SandboxReadiness.READY : SandboxReadiness.PREPARING;
   }
 
   /** The unit's sandbox is built and its removal has not been requested */

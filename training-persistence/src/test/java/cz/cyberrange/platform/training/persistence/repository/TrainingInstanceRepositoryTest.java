@@ -71,6 +71,16 @@ public class TrainingInstanceRepositoryTest {
   }
 
   @Test
+  public void findByAccessTokenIgnoresTheInstanceWindow() {
+    entityManager.persist(trainingInstance2);
+
+    assertEquals(
+        trainingInstance2,
+        trainingInstanceRepository.findByAccessToken(trainingInstance2.getAccessToken()).get());
+    assertTrue(trainingInstanceRepository.findByAccessToken("unknown-0000").isEmpty());
+  }
+
+  @Test
   public void findByIdNotInTheDatabase() {
     Optional<TrainingInstance> optionalTrainingInstance = trainingInstanceRepository.findById(5L);
     assertFalse(optionalTrainingInstance.isPresent());

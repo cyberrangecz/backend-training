@@ -39,6 +39,7 @@ import cz.cyberrange.platform.training.service.services.api.AnswersStorageApiSer
 import cz.cyberrange.platform.training.service.services.api.SandboxApiService;
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -65,7 +66,7 @@ import org.springframework.web.context.request.ServletRequestAttributes;
 /**
  * Business logic behind a trainee's progression through a training run: level access and
  * completion, answer and passkey evaluation, hints, solutions, assessment scoring, and lifecycle
- * transitions between running, finished and archived
+ * transitions between running and finished
  */
 @Service
 public class TrainingRunService {
@@ -75,6 +76,9 @@ public class TrainingRunService {
 
   /** How many minutes after its end an instance still accepts its access token */
   static final int ACCESS_TOKEN_END_GRACE_MINUTES = 2;
+
+  private static final DateTimeFormatter UTC_MOMENT_FORMAT =
+      DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm 'UTC'");
 
   private final TrainingRunRepository trainingRunRepository;
   private final AbstractLevelRepository abstractLevelRepository;
@@ -452,6 +456,22 @@ public class TrainingRunService {
   }
 
   /**
+   * Finds the latest finished training run of the given training instance access token
+   * whose participant carries the given cross-service user reference id.
+   *
+   * @param accessToken the training instance access token
+   * @param participantRefId the cross-service user reference id of the participant
+   * @return the participant's newest completed {@link TrainingRun}, empty when there is none
+   */
+  public Optional<TrainingRun> findLatestCompletedTrainingRunOfUser(
+      String accessToken, Long participantRefId) {
+    return trainingRunRepository
+        .findCompletedTrainingRunsOfUser(accessToken, participantRefId)
+        .stream()
+        .findFirst();
+  }
+
+  /**
    * Finds the training instance carrying the given access token whose start time is in the past and
    * whose end time is in the future, or at most {@value #ACCESS_TOKEN_END_GRACE_MINUTES} minutes in
    * the past, with its training definition loaded eagerly. The grace period covers requests in
@@ -469,25 +489,74 @@ public class TrainingRunService {
         trainingInstanceRepository
             .findStartedByAccessTokenEndingAfter(
                 now, now.minusMinutes(ACCESS_TOKEN_END_GRACE_MINUTES), accessToken)
-            .orElseThrow(
-                () ->
-                    new EntityNotFoundException(
-                        new EntityErrorDetail(
-                            TrainingInstance.class,
-                            "accessToken",
-                            accessToken.getClass(),
-                            accessToken,
-                            "There is no active training session matching access token.")));
+            .orElseThrow(() -> notEnterable(accessToken, now));
     if (!trainingInstance.isLocalEnvironment() && trainingInstance.getPoolId() == null) {
-      throw new EntityConflictException(
-          new EntityErrorDetail(
-              TrainingInstance.class,
-              "id",
-              trainingInstance.getId().getClass(),
-              trainingInstance.getId(),
-              "At first organizer must allocate sandboxes for training instance."));
+      throw poolNotAssigned(TrainingInstance.class, trainingInstance.getId());
     }
     return trainingInstance;
+  }
+
+  /**
+   * Explains why no instance can be entered with the access token: no instance carries it, the
+   * instance has not started yet, or it ended more than the grace period ago.
+   */
+  private EntityNotFoundException notEnterable(String accessToken, LocalDateTime now) {
+    Optional<TrainingInstance> knownInstance =
+        trainingInstanceRepository.findByAccessToken(accessToken);
+    String reason =
+        knownInstance
+            .map(
+                instance ->
+                    instance.getStartTime().isAfter(now)
+                        ? "The training instance has not started yet. It starts at "
+                            + formatUtc(instance.getStartTime())
+                            + "."
+                        : endedMessage(instance))
+            .orElse("There is no active training session matching access token.");
+    return new EntityNotFoundException(
+        new EntityErrorDetail(
+            TrainingInstance.class, "accessToken", accessToken.getClass(), accessToken, reason));
+  }
+
+  /**
+   * Refuses to start a training run in an instance that has ended. Its access token is still
+   * accepted for a short while, which lets a trainee reach the results and resume a run, but not
+   * start one.
+   *
+   * @param trainingInstance the training instance the trainee enters
+   * @throws EntityConflictException when the instance has ended
+   */
+  public void checkTrainingInstanceNotEnded(TrainingInstance trainingInstance) {
+    if (trainingInstance.getEndTime().isBefore(LocalDateTime.now(Clock.systemUTC()))) {
+      throw endedConflict(TrainingInstance.class, trainingInstance.getId(), trainingInstance);
+    }
+  }
+
+  private static EntityConflictException endedConflict(
+      Class<?> entityClass, Long entityId, TrainingInstance trainingInstance) {
+    return new EntityConflictException(
+        new EntityErrorDetail(
+            entityClass, "id", Long.class, entityId, endedMessage(trainingInstance)));
+  }
+
+  private static String endedMessage(TrainingInstance trainingInstance) {
+    return "The training instance ended at "
+        + formatUtc(trainingInstance.getEndTime())
+        + ". A training run in it can no longer be started or resumed.";
+  }
+
+  private static EntityConflictException poolNotAssigned(Class<?> entityClass, Long entityId) {
+    return new EntityConflictException(
+        new EntityErrorDetail(
+            entityClass,
+            "id",
+            Long.class,
+            entityId,
+            "The training instance has no sandbox pool assigned. Ask the organizer to assign one."));
+  }
+
+  private static String formatUtc(LocalDateTime utcTime) {
+    return UTC_MOMENT_FORMAT.format(utcTime);
   }
 
   /**
@@ -598,15 +667,15 @@ public class TrainingRunService {
   }
 
   /**
-   * Resumes a training run that is neither finished nor archived, its training instance not yet
+   * Resumes a training run that is not finished, its training instance not yet
    * ended, and, unless the instance is local, with a sandbox pool allocated and a sandbox already
    * assigned to the run.
    *
    * @param trainingRunId the training run's primary key
    * @return the resumed {@link TrainingRun}
    * @throws EntityNotFoundException when no training run carries that id
-   * @throws EntityConflictException when the run is finished or archived, its training instance has
-   *     already ended, its training instance has no sandbox pool allocated, or the run itself has
+   * @throws EntityConflictException when the run is finished, its training instance has already
+   *     ended, its training instance has no sandbox pool allocated, or the run itself has
    *     no sandbox assigned
    */
   public TrainingRun resumeTrainingRun(Long trainingRunId) {
@@ -627,19 +696,18 @@ public class TrainingRunService {
   }
 
   /**
-   * Checks that a training run may be resumed, whether or not it has a sandbox: it is neither
-   * finished nor archived, its training instance has not ended yet, and, unless the instance is
+   * Checks that a training run may be resumed, whether or not it has a sandbox: it is not
+   * finished, its training instance has not ended yet, and, unless the instance is
    * local, a sandbox pool is allocated to the instance.
    *
    * @param trainingRun the training run, with its training instance
-   * @throws EntityConflictException when the run is finished or archived, its training instance has
-   *     already ended, or its training instance has no sandbox pool allocated
+   * @throws EntityConflictException when the run is finished, its training instance has already
+   *     ended, or its training instance has no sandbox pool allocated
    */
   public void checkTrainingRunResumable(TrainingRun trainingRun) {
     Long trainingRunId = trainingRun.getId();
     TrainingInstance trainingInstance = trainingRun.getTrainingInstance();
-    if (trainingRun.getState().equals(TRState.FINISHED)
-        || trainingRun.getState().equals(TRState.ARCHIVED)) {
+    if (trainingRun.getState().equals(TRState.FINISHED)) {
       throw new EntityConflictException(
           new EntityErrorDetail(
               TrainingRun.class,
@@ -649,26 +717,14 @@ public class TrainingRunService {
               "Cannot resume finished training run."));
     }
     if (trainingInstance.getEndTime().isBefore(LocalDateTime.now(Clock.systemUTC()))) {
-      throw new EntityConflictException(
-          new EntityErrorDetail(
-              TrainingRun.class,
-              "id",
-              trainingRunId.getClass(),
-              trainingRunId,
-              "Cannot resume training run after end of training instance."));
+      throw endedConflict(TrainingRun.class, trainingRunId, trainingInstance);
     }
     if (!trainingInstance.isLocalEnvironment() && trainingInstance.getPoolId() == null) {
-      throw new EntityConflictException(
-          new EntityErrorDetail(
-              TrainingRun.class,
-              "id",
-              trainingRunId.getClass(),
-              trainingRunId,
-              "The pool assignment of the appropriate training instance has been probably canceled. Please contact the organizer."));
+      throw poolNotAssigned(TrainingRun.class, trainingRunId);
     }
   }
 
-  /** Refuses an action on a training run that is finished or archived. */
+  /** Refuses an action on a training run that is finished. */
   private static void checkTrainingRunRunning(TrainingRun trainingRun) {
     if (trainingRun.getState() != TRState.RUNNING) {
       throw new EntityConflictException(
@@ -917,7 +973,7 @@ public class TrainingRunService {
   /**
    * Gets a hint of the training run's current level, which must be a {@link TrainingLevel} and must
    * own the hint. Increases the run's current penalty by the hint's penalty and records the hint as
-   * taken.
+   * taken; taking a hint the run already took changes nothing and returns the hint again.
    *
    * @param trainingRunId the training run's primary key
    * @param hintId the hint's primary key
@@ -941,11 +997,17 @@ public class TrainingRunService {
                           new EntityErrorDetail(
                               Hint.class, "id", hintId.getClass(), hintId, "Hint not found.")));
       if (hint.getTrainingLevel().getId().equals(level.getId())) {
-        trainingRun.increaseCurrentPenalty(hint.getHintPenalty());
-        trainingRun.addHintInfo(
-            new HintInfo(
-                level.getId(), hint.getId(), hint.getTitle(), hint.getContent(), hint.getOrder()));
-        auditEventsService.auditHintTakenAction(trainingRun, hint);
+        if (!isHintTaken(trainingRun, hint)) {
+          trainingRun.increaseCurrentPenalty(hint.getHintPenalty());
+          trainingRun.addHintInfo(
+              new HintInfo(
+                  level.getId(),
+                  hint.getId(),
+                  hint.getTitle(),
+                  hint.getContent(),
+                  hint.getOrder()));
+          auditEventsService.auditHintTakenAction(trainingRun, hint);
+        }
         return hint;
       }
       throw new EntityConflictException(
@@ -958,6 +1020,12 @@ public class TrainingRunService {
     } else {
       throw new BadRequestException("Current level is not training level and does not have hints.");
     }
+  }
+
+  /** Decides whether the run already recorded the given hint as taken. */
+  private static boolean isHintTaken(TrainingRun trainingRun, Hint hint) {
+    return trainingRun.getHintInfoList().stream()
+        .anyMatch(hintInfo -> hintInfo.getHintId() == hint.getId());
   }
 
   /**
@@ -1025,28 +1093,6 @@ public class TrainingRunService {
   private static boolean isCurrentLevelDone(TrainingRun trainingRun) {
     return trainingRun.isLevelAnswered()
         || Hibernate.unproxy(trainingRun.getCurrentLevel()) instanceof InfoLevel;
-  }
-
-  /**
-   * Archives a training run: sets its state to {@link TRState#ARCHIVED}, moves its current sandbox
-   * reference to its previous sandbox reference and clears its sandbox and allocation unit
-   * references, and deletes its acquisition lock. A run already archived is left unchanged.
-   *
-   * @param trainingRunId the training run's primary key
-   * @throws EntityNotFoundException when no training run carries that id
-   */
-  public void archiveTrainingRun(Long trainingRunId) {
-    TrainingRun trainingRun = findById(trainingRunId);
-    if (trainingRun.getState() == TRState.ARCHIVED) {
-      return;
-    }
-    trainingRun.setState(TRState.ARCHIVED);
-    trainingRun.setPreviousSandboxInstanceRefId(trainingRun.getSandboxInstanceRefId());
-    trainingRun.setSandboxInstanceRefId(null);
-    trainingRun.setSandboxInstanceAllocationId(null);
-    trAcquisitionLockRepository.deleteByParticipantRefIdAndTrainingInstanceId(
-        trainingRun.getParticipantRef().getUserRefId(), trainingRun.getTrainingInstance().getId());
-    trainingRunRepository.save(trainingRun);
   }
 
   /**

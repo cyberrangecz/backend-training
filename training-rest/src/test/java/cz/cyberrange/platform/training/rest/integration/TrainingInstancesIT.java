@@ -1264,6 +1264,40 @@ class TrainingInstancesIT extends AbstractIntegrationTest {
   }
 
   @Test
+  @DisplayName("assignPool on an instance that has started returns conflict and locks nothing")
+  void assignPool_startedInstance_returnsConflict() throws Exception {
+    TrainingInstance started = startedInstance("started-1234", null);
+
+    expectEntityError(
+        perform(
+            patch(BASE_PATH + "/{id}/assign-pool", started.getId()),
+            Map.of("pool_id", POOL_ID),
+            RoleTypeSecurity.ROLE_TRAINING_ORGANIZER),
+        409,
+        "CONFLICT");
+
+    externalServices.verify(0, postRequestedFor(urlPathMatching(SANDBOX + "/pools/.*/locks")));
+  }
+
+  @Test
+  @DisplayName("unassignPool on an instance that has started returns conflict and keeps the pool")
+  void unassignPool_startedInstance_returnsConflictAndKeepsPool() throws Exception {
+    TrainingInstance started = startedInstance("started-1234", POOL_ID);
+
+    expectEntityError(
+        perform(
+            patch(BASE_PATH + "/{id}/unassign-pool", started.getId()),
+            RoleTypeSecurity.ROLE_TRAINING_ORGANIZER),
+        409,
+        "CONFLICT");
+
+    flushAndClear();
+    assertThat(trainingInstanceRepository.findById(started.getId()).orElseThrow().getPoolId())
+        .isEqualTo(POOL_ID);
+    externalServices.verify(0, deleteRequestedFor(urlPathMatching(SANDBOX + "/pools/.*")));
+  }
+
+  @Test
   @DisplayName(
       "unassignPool unlocks the pool, deletes its commands and clears the pool of the instance")
   void unassignPool_instanceWithPool_unlocksPoolAndClearsIt() throws Exception {
@@ -1367,8 +1401,8 @@ class TrainingInstancesIT extends AbstractIntegrationTest {
     TrainingInstance started = startedInstance("started-1234", null);
     TrainingRun running =
         seeder.run(started, level, trainee, "sandbox-1", started.getStartTime(), TRState.RUNNING);
-    TrainingRun archived =
-        seeder.run(started, level, trainee, "sandbox-2", started.getStartTime(), TRState.ARCHIVED);
+    TrainingRun finished =
+        seeder.run(started, level, trainee, "sandbox-2", started.getStartTime(), TRState.FINISHED);
     stubParticipant(TRAINEE_REF_ID);
 
     perform(
@@ -1379,48 +1413,10 @@ class TrainingInstancesIT extends AbstractIntegrationTest {
         .andExpect(
             jsonPath(
                 "$.content[*].id",
-                hasItems(running.getId().intValue(), archived.getId().intValue())))
+                hasItems(running.getId().intValue(), finished.getId().intValue())))
         .andExpect(jsonPath("$.content[0].participant_ref.user_ref_id").value(TRAINEE_REF_ID))
         .andExpect(jsonPath("$.content[0].participant_ref.full_name").value("Trainee Seed"))
         .andExpect(jsonPath("$.pagination.total_elements").value(2));
-  }
-
-  @Test
-  @DisplayName(
-      "findAllTrainingRunsByTrainingInstanceId with isActive true returns only runs that are not archived")
-  void findAllTrainingRunsByTrainingInstanceId_isActiveTrue_returnsNonArchivedRuns()
-      throws Exception {
-    TrainingInstance started = startedInstance("started-1234", null);
-    TrainingRun running =
-        seeder.run(started, level, trainee, "sandbox-1", started.getStartTime(), TRState.RUNNING);
-    seeder.run(started, level, trainee, "sandbox-2", started.getStartTime(), TRState.ARCHIVED);
-    stubParticipant(TRAINEE_REF_ID);
-
-    perform(
-            get(BASE_PATH + "/{id}/training-runs", started.getId()).param("isActive", "true"),
-            RoleTypeSecurity.ROLE_TRAINING_ORGANIZER)
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.content", hasSize(1)))
-        .andExpect(jsonPath("$.content[0].id").value(running.getId()));
-  }
-
-  @Test
-  @DisplayName(
-      "findAllTrainingRunsByTrainingInstanceId with isActive false returns only archived runs")
-  void findAllTrainingRunsByTrainingInstanceId_isActiveFalse_returnsArchivedRuns()
-      throws Exception {
-    TrainingInstance started = startedInstance("started-1234", null);
-    seeder.run(started, level, trainee, "sandbox-1", started.getStartTime(), TRState.RUNNING);
-    TrainingRun archived =
-        seeder.run(started, level, trainee, "sandbox-2", started.getStartTime(), TRState.ARCHIVED);
-    stubParticipant(TRAINEE_REF_ID);
-
-    perform(
-            get(BASE_PATH + "/{id}/training-runs", started.getId()).param("isActive", "false"),
-            RoleTypeSecurity.ROLE_TRAINING_ORGANIZER)
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.content", hasSize(1)))
-        .andExpect(jsonPath("$.content[0].id").value(archived.getId()));
   }
 
   @Test

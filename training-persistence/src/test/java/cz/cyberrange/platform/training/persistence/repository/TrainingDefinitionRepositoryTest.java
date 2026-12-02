@@ -119,7 +119,7 @@ public class TrainingDefinitionRepositoryTest {
     trainingRun1.setTrainingInstance(trainingInstance1);
     trainingRun1.setCurrentLevel(infoLevel1);
 
-    TrainingRun trainingRun2 = testDataFactory.getArchivedRun();
+    TrainingRun trainingRun2 = testDataFactory.getSecondFinishedRun();
     trainingRun2.setParticipantRef(participantRef1);
     trainingRun2.setTrainingInstance(trainingInstance2);
     trainingRun2.setCurrentLevel(infoLevel2);

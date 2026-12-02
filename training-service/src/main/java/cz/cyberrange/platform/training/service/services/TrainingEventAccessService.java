@@ -120,13 +120,13 @@ public class TrainingEventAccessService {
   }
 
   /**
-   * Resolves the sandbox UUID for a trainee's training run within the given instance. For archived
-   * runs whose active sandbox has been released, falls back to the previous sandbox identifier.
+   * Resolves the sandbox UUID for a trainee's training run within the given instance. When the
+   * run's active sandbox has been released, falls back to the previous sandbox identifier.
    *
    * @param instanceId training instance id
    * @param userRefId participant user ref id
    * @return the sandbox UUID of the participant's run, falling back to the previous sandbox
-   *     identifier for archived runs whose active sandbox was released; {@code null} when no
+   *     identifier when the active sandbox was released; {@code null} when no
    *     matching run exists or no sandbox was ever assigned
    */
   public String resolveTraineeSandboxId(Long instanceId, Long userRefId) {

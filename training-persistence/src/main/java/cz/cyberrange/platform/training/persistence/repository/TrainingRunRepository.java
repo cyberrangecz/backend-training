@@ -150,34 +150,6 @@ public interface TrainingRunRepository
       Pageable pageable);
 
   /**
-   * Find all active training runs by training instance id.
-   *
-   * @param trainingInstanceId the training instance id
-   * @param pageable the pageable
-   * @return the page of all active {@link TrainingRun}s associated with given {@link
-   *     TrainingInstance}
-   */
-  @Query(
-      "SELECT tr FROM TrainingRun tr INNER JOIN tr.trainingInstance ti "
-          + "WHERE ti.id = :trainingInstanceId AND tr.state <> 'ARCHIVED'")
-  Page<TrainingRun> findAllActiveByTrainingInstanceId(
-      @Param("trainingInstanceId") Long trainingInstanceId, Pageable pageable);
-
-  /**
-   * Find all inactive training runs by training instance id.
-   *
-   * @param trainingInstanceId the training instance id
-   * @param pageable the pageable
-   * @return the page of all inactive {@link TrainingRun}s associated with given {@link
-   *     TrainingInstance}
-   */
-  @Query(
-      "SELECT tr FROM TrainingRun tr INNER JOIN tr.trainingInstance ti "
-          + "WHERE ti.id = :trainingInstanceId AND tr.state = 'ARCHIVED'")
-  Page<TrainingRun> findAllInactiveByTrainingInstanceId(
-      @Param("trainingInstanceId") Long trainingInstanceId, Pageable pageable);
-
-  /**
    * Find all finished training runs by training instance id.
    *
    * @param trainingInstanceId the training instance id
@@ -237,6 +209,23 @@ public interface TrainingRunRepository
       @Param("accessToken") String accessToken, @Param("userRefId") Long userRefId);
 
   /**
+   * Finds the finished training runs of the given user for the instance with the given
+   * access token, newest first. Matches on the cross-service user reference id of the participant.
+   *
+   * @param accessToken the access token
+   * @param userRefId the cross-service user reference id of the participant
+   * @return the finished {@link TrainingRun}s, newest first
+   */
+  @Query(
+      "SELECT tr FROM TrainingRun tr "
+          + "JOIN FETCH tr.trainingInstance ti "
+          + "JOIN tr.participantRef pr "
+          + "WHERE ti.accessToken = :accessToken AND pr.userRefId = :userRefId "
+          + "AND tr.state = 'FINISHED' ORDER BY tr.id DESC")
+  List<TrainingRun> findCompletedTrainingRunsOfUser(
+      @Param("accessToken") String accessToken, @Param("userRefId") Long userRefId);
+
+  /**
    * Finds the training runs that the given sandbox allocation units were allocated for, with their
    * training instances.
    *
@@ -250,8 +239,8 @@ public interface TrainingRunRepository
       @Param("allocationIds") Collection<Integer> allocationIds);
 
   /**
-   * Checks whether a training run works, or worked before its sandbox was replaced or the run was
-   * archived, in the given sandbox.
+   * Checks whether a training run works, or worked before its sandbox was replaced, in the given
+   * sandbox.
    *
    * @param sandboxInstanceRefId the sandbox UUID to look for as the current sandbox
    * @param previousSandboxInstanceRefId the sandbox UUID to look for as the previous sandbox

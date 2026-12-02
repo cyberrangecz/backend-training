@@ -9,7 +9,6 @@ import cz.cyberrange.platform.training.persistence.model.TrainingDefinition;
 import cz.cyberrange.platform.training.persistence.model.TrainingInstance;
 import cz.cyberrange.platform.training.persistence.model.TrainingRun;
 import cz.cyberrange.platform.training.persistence.model.UserRef;
-import cz.cyberrange.platform.training.persistence.model.enums.TRState;
 import cz.cyberrange.platform.training.persistence.util.TestDataFactory;
 import java.util.Arrays;
 import java.util.List;
@@ -30,7 +29,7 @@ public class TrainingRunRepositoryTest {
   @Autowired private TestDataFactory testDataFactory;
   @Autowired private TrainingRunRepository trainingRunRepository;
 
-  private TrainingRun trainingRun1, trainingRun2, archivedRun;
+  private TrainingRun trainingRun1, trainingRun2, secondFinishedRun;
   private TrainingInstance trainingInstance;
   private TrainingDefinition trainingDefinition;
   private InfoLevel infoLevel;
@@ -64,12 +63,12 @@ public class TrainingRunRepositoryTest {
     trainingRun1.setSandboxInstanceRefId("2L");
     trainingRun1.setSandboxInstanceAllocationId(2);
 
-    archivedRun = testDataFactory.getArchivedRun();
-    archivedRun.setCurrentLevel(entityManager.persist(infoLevel));
-    archivedRun.setParticipantRef(entityManager.persist(participantRef));
-    archivedRun.setTrainingInstance(entityManager.persist(trainingInstance));
-    archivedRun.setSandboxInstanceRefId("3L");
-    archivedRun.setSandboxInstanceAllocationId(3);
+    secondFinishedRun = testDataFactory.getSecondFinishedRun();
+    secondFinishedRun.setCurrentLevel(entityManager.persist(infoLevel));
+    secondFinishedRun.setParticipantRef(entityManager.persist(participantRef));
+    secondFinishedRun.setTrainingInstance(entityManager.persist(trainingInstance));
+    secondFinishedRun.setSandboxInstanceRefId("3L");
+    secondFinishedRun.setSandboxInstanceAllocationId(3);
 
     pageable = PageRequest.of(0, 4);
   }
@@ -88,7 +87,7 @@ public class TrainingRunRepositoryTest {
     trainingRun2.setSandboxInstanceRefId(null);
     entityManager.persist(trainingRun1);
     entityManager.persist(trainingRun2);
-    entityManager.persist(archivedRun);
+    entityManager.persist(secondFinishedRun);
 
     Optional<TrainingRun> run =
         trainingRunRepository.findUnfinishedTrainingRunOfUser(
@@ -99,31 +98,80 @@ public class TrainingRunRepositoryTest {
   }
 
   @Test
+  public void findCompletedTrainingRunsOfUserReturnsFinishedRunsNewestFirst() {
+    entityManager.persist(trainingRun1);
+    entityManager.persist(trainingRun2);
+    entityManager.persist(secondFinishedRun);
+
+    List<TrainingRun> runs =
+        trainingRunRepository.findCompletedTrainingRunsOfUser(
+            trainingInstance.getAccessToken(), participantRef.getUserRefId());
+
+    assertEquals(List.of(secondFinishedRun, trainingRun1), runs);
+  }
+
+  @Test
+  public void findCompletedTrainingRunsOfUserLeavesOutOtherUsersAndOtherInstances() {
+    UserRef otherParticipantRef = new UserRef();
+    otherParticipantRef.setUserRefId(2L);
+    TrainingRun otherUsersRun = testDataFactory.getSecondFinishedRun();
+    otherUsersRun.setCurrentLevel(infoLevel);
+    otherUsersRun.setParticipantRef(entityManager.persist(otherParticipantRef));
+    otherUsersRun.setTrainingInstance(trainingInstance);
+    otherUsersRun.setSandboxInstanceRefId("4L");
+    otherUsersRun.setSandboxInstanceAllocationId(4);
+
+    TrainingInstance otherInstance = testDataFactory.getOngoingInstance();
+    otherInstance.setAccessToken("other-token-1234");
+    otherInstance.setTrainingDefinition(trainingDefinition);
+    TrainingRun otherInstancesRun = testDataFactory.getSecondFinishedRun();
+    otherInstancesRun.setCurrentLevel(infoLevel);
+    otherInstancesRun.setParticipantRef(participantRef);
+    otherInstancesRun.setTrainingInstance(entityManager.persist(otherInstance));
+    otherInstancesRun.setSandboxInstanceRefId("5L");
+    otherInstancesRun.setSandboxInstanceAllocationId(5);
+
+    entityManager.persist(trainingRun1);
+    entityManager.persist(trainingRun2);
+    entityManager.persist(otherUsersRun);
+    entityManager.persist(otherInstancesRun);
+
+    assertEquals(
+        List.of(trainingRun1),
+        trainingRunRepository.findCompletedTrainingRunsOfUser(
+            trainingInstance.getAccessToken(), participantRef.getUserRefId()));
+    assertEquals(
+        List.of(otherUsersRun),
+        trainingRunRepository.findCompletedTrainingRunsOfUser(
+            trainingInstance.getAccessToken(), otherParticipantRef.getUserRefId()));
+  }
+
+  @Test
   public void findAllBySandboxInstanceAllocationIds() {
     entityManager.persist(trainingRun1);
     entityManager.persist(trainingRun2);
-    entityManager.persist(archivedRun);
+    entityManager.persist(secondFinishedRun);
 
     List<TrainingRun> trainingRuns =
         trainingRunRepository.findAllBySandboxInstanceAllocationIds(List.of(1, 3, 99));
 
     assertEquals(2, trainingRuns.size());
     assertTrue(trainingRuns.contains(trainingRun2));
-    assertTrue(trainingRuns.contains(archivedRun));
+    assertTrue(trainingRuns.contains(secondFinishedRun));
   }
 
   @Test
   public void existsBySandboxInstanceRefIdOrPreviousSandboxInstanceRefId() {
-    archivedRun.setPreviousSandboxInstanceRefId("archived-sandbox");
+    secondFinishedRun.setPreviousSandboxInstanceRefId("previous-sandbox");
     entityManager.persist(trainingRun2);
-    entityManager.persist(archivedRun);
+    entityManager.persist(secondFinishedRun);
 
     assertTrue(
         trainingRunRepository.existsBySandboxInstanceRefIdOrPreviousSandboxInstanceRefId(
             "1L", "1L"));
     assertTrue(
         trainingRunRepository.existsBySandboxInstanceRefIdOrPreviousSandboxInstanceRefId(
-            "archived-sandbox", "archived-sandbox"));
+            "previous-sandbox", "previous-sandbox"));
     assertFalse(
         trainingRunRepository.existsBySandboxInstanceRefIdOrPreviousSandboxInstanceRefId(
             "unused-sandbox", "unused-sandbox"));
@@ -207,52 +255,6 @@ public class TrainingRunRepositoryTest {
     assertEquals(0, trainingRunsAfterDelete.getContent().size());
     assertFalse(trainingRunsAfterDelete.getContent().contains(trainingRun1));
     assertFalse(trainingRunsAfterDelete.getContent().contains(trainingRun2));
-  }
-
-  @Test
-  public void findAllActiveByTrainingInstanceId() {
-    entityManager.persist(trainingRun1);
-    entityManager.persist(trainingRun2);
-    entityManager.persist(archivedRun);
-    Page<TrainingRun> trainingRuns =
-        trainingRunRepository.findAllActiveByTrainingInstanceId(trainingInstance.getId(), pageable);
-    assertEquals(2, trainingRuns.getContent().size());
-    assertTrue(trainingRuns.getContent().contains(trainingRun1));
-    assertTrue(trainingRuns.getContent().contains(trainingRun2));
-    assertFalse(trainingRuns.getContent().contains(archivedRun));
-  }
-
-  @Test
-  public void findAllActiveByTrainingInstanceIdPaginationTest() {
-    entityManager.persist(trainingRun1);
-    entityManager.persist(trainingRun2);
-    pageable = PageRequest.of(0, 1);
-    Page<TrainingRun> trainingRuns =
-        trainingRunRepository.findAllActiveByTrainingInstanceId(trainingInstance.getId(), pageable);
-    assertEquals(1, trainingRuns.getContent().size());
-
-    pageable = PageRequest.of(1, 1);
-    trainingRuns =
-        trainingRunRepository.findAllActiveByTrainingInstanceId(trainingInstance.getId(), pageable);
-    assertEquals(1, trainingRuns.getContent().size());
-  }
-
-  @Test
-  public void findAllInactiveByTrainingInstanceIdPaginationTest() {
-    trainingRun1.setState(TRState.ARCHIVED);
-    entityManager.persist(trainingRun1);
-    entityManager.persist(archivedRun);
-    pageable = PageRequest.of(0, 1);
-    Page<TrainingRun> trainingRuns =
-        trainingRunRepository.findAllInactiveByTrainingInstanceId(
-            trainingInstance.getId(), pageable);
-    assertEquals(1, trainingRuns.getContent().size());
-
-    pageable = PageRequest.of(1, 1);
-    trainingRuns =
-        trainingRunRepository.findAllInactiveByTrainingInstanceId(
-            trainingInstance.getId(), pageable);
-    assertEquals(1, trainingRuns.getContent().size());
   }
 
   @Test

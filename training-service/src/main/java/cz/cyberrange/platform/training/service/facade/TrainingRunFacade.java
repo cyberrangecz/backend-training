@@ -22,8 +22,8 @@ import cz.cyberrange.platform.training.api.dto.traininglevel.TrainingLevelPrevie
 import cz.cyberrange.platform.training.api.enums.Actions;
 import cz.cyberrange.platform.training.api.enums.LevelType;
 import cz.cyberrange.platform.training.api.enums.QuestionType;
+import cz.cyberrange.platform.training.api.enums.SandboxAccessState;
 import cz.cyberrange.platform.training.api.exceptions.EntityConflictException;
-import cz.cyberrange.platform.training.api.exceptions.EntityErrorDetail;
 import cz.cyberrange.platform.training.api.exceptions.ForbiddenException;
 import cz.cyberrange.platform.training.api.exceptions.MicroserviceApiException;
 import cz.cyberrange.platform.training.api.responses.PageResultResource;
@@ -51,8 +51,10 @@ import cz.cyberrange.platform.training.service.enums.RoleTypeSecurity;
 import cz.cyberrange.platform.training.service.mapping.mapstruct.HintMapper;
 import cz.cyberrange.platform.training.service.mapping.mapstruct.LevelMapper;
 import cz.cyberrange.platform.training.service.mapping.mapstruct.TrainingRunMapper;
+import cz.cyberrange.platform.training.service.services.BackgroundSandboxCleanup;
 import cz.cyberrange.platform.training.service.services.SecurityService;
 import cz.cyberrange.platform.training.service.services.TraineeSandboxService;
+import cz.cyberrange.platform.training.service.services.TraineeSandboxService.SandboxPreparation;
 import cz.cyberrange.platform.training.service.services.TraineeSandboxService.SandboxReadiness;
 import cz.cyberrange.platform.training.service.services.TrainingRunService;
 import cz.cyberrange.platform.training.service.services.UserService;
@@ -107,6 +109,7 @@ public class TrainingRunFacade {
   private final LevelMapper levelMapper;
   private final HintMapper hintMapper;
   private final TraineeSandboxService traineeSandboxService;
+  private final BackgroundSandboxCleanup backgroundSandboxCleanup;
 
   @Autowired
   public TrainingRunFacade(
@@ -117,7 +120,8 @@ public class TrainingRunFacade {
       TrainingRunMapper trainingRunMapper,
       LevelMapper levelMapper,
       HintMapper hintMapper,
-      TraineeSandboxService traineeSandboxService) {
+      TraineeSandboxService traineeSandboxService,
+      BackgroundSandboxCleanup backgroundSandboxCleanup) {
     this.trainingRunService = trainingRunService;
     this.answersStorageApiService = answersStorageApiService;
     this.securityService = securityService;
@@ -126,6 +130,7 @@ public class TrainingRunFacade {
     this.levelMapper = levelMapper;
     this.hintMapper = hintMapper;
     this.traineeSandboxService = traineeSandboxService;
+    this.backgroundSandboxCleanup = backgroundSandboxCleanup;
   }
 
   /**
@@ -151,7 +156,7 @@ public class TrainingRunFacade {
   }
 
   /**
-   * Delete selected training runs.
+   * Delete selected training runs and ask for their sandboxes to be removed in the background.
    *
    * @param trainingRunIds training runs to delete
    * @param forceDelete indicates if this training run should be force deleted.
@@ -174,12 +179,12 @@ public class TrainingRunFacade {
     }
 
     for (Long trainingRunId : trainingRunIds) {
-      trainingRunService.deleteTrainingRun(trainingRunId, forceDelete, true);
+      deleteTrainingRunWithSandbox(trainingRunId, forceDelete);
     }
   }
 
   /**
-   * Delete selected training run.
+   * Delete selected training run and ask for its sandbox to be removed in the background.
    *
    * @param trainingRunId training run to delete
    * @param forceDelete indicates if this training run should be force deleted.
@@ -189,7 +194,18 @@ public class TrainingRunFacade {
           + "or @securityService.isOrganizerOfGivenTrainingRun(#trainingRunId)")
   @TransactionalWO
   public void deleteTrainingRun(Long trainingRunId, boolean forceDelete) {
-    trainingRunService.deleteTrainingRun(trainingRunId, forceDelete, true);
+    deleteTrainingRunWithSandbox(trainingRunId, forceDelete);
+  }
+
+  /**
+   * Deletes a training run and, once that is committed, asks the sandbox service in the background
+   * to remove the run's sandbox, so that it neither stays locked for the trainee nor passes to
+   * another one as the run left it. The deletion succeeds whether or not the removal does.
+   */
+  private void deleteTrainingRunWithSandbox(Long trainingRunId, boolean forceDelete) {
+    TrainingRun deletedRun = trainingRunService.deleteTrainingRun(trainingRunId, forceDelete, true);
+    backgroundSandboxCleanup.requestRemoval(
+        trainingRunId, deletedRun.getSandboxInstanceAllocationId());
   }
 
   /**
@@ -217,9 +233,10 @@ public class TrainingRunFacade {
    * for that same level.
    *
    * <p>When trainees of the run's instance allocate their own sandboxes, first brings the run's
-   * sandbox up to date with the sandbox service. Until it is ready, the response carries no level
-   * and keeps the trainee on the run overview; a run left with no sandbox gets one only through
-   * {@link #accessTrainingRun}.
+   * sandbox up to date with the sandbox service, and gives a run that lost its sandbox a
+   * replacement. Until the sandbox is ready, the response carries no level and keeps the trainee on
+   * the run overview. Otherwise the response reports the state of the run's sandbox as far as it is
+   * known.
    *
    * @param trainingRunId id of Training Run to be resumed.
    * @return {@link AccessTrainingRunDTO} describing the run's current level
@@ -235,33 +252,27 @@ public class TrainingRunFacade {
         traineeSandboxService.lockUser(runToResume.getParticipantRef().getUserRefId());
         traineeSandboxService.reload(runToResume);
         trainingRunService.checkTrainingRunResumable(runToResume);
-        SandboxReadiness readiness = traineeSandboxService.refreshSandbox(runToResume);
-        if (readiness == SandboxReadiness.FIRST_READY) {
-          trainingRunService.auditTrainingRunStarted(runToResume);
-          return convertToAccessTrainingRunDTO(runToResume);
-        }
-        if (readiness != SandboxReadiness.READY) {
-          return convertToRunOverviewDTO(
-              runToResume.getTrainingInstance(), trainingRunId, readiness == SandboxReadiness.NONE);
-        }
+        SandboxPreparation preparation = prepareOrRefreshSandbox(runToResume);
+        return enterOrKeepOnOverview(runToResume, preparation);
       }
     }
     TrainingRun trainingRun = trainingRunService.resumeTrainingRun(trainingRunId);
-    AccessTrainingRunDTO accessTrainingRunDTO = convertToAccessTrainingRunDTO(trainingRun);
-    if (Hibernate.unproxy(trainingRun.getCurrentLevel()) instanceof TrainingLevel trainingLevel) {
-      if (trainingRun.isSolutionTaken()) {
-        accessTrainingRunDTO.setTakenSolution(trainingLevel.getSolution());
-      }
-      trainingRun
-          .getHintInfoList()
-          .forEach(
-              hintInfo -> {
-                if (hintInfo.getTrainingLevelId().equals(trainingRun.getCurrentLevel().getId())) {
-                  accessTrainingRunDTO.getTakenHints().add(hintMapper.mapToDTO(hintInfo));
-                }
-              });
-    }
-    return accessTrainingRunDTO;
+    return convertToAccessTrainingRunDTO(trainingRun, findSandboxStateOfOrganizerAllocated(trainingRun));
+  }
+
+  /**
+   * Gives the run's sandbox a replacement when the logged in user owns the run, and only brings it
+   * up to date when they do not, such as an administrator resuming a trainee's run.
+   */
+  private SandboxPreparation prepareOrRefreshSandbox(TrainingRun trainingRun) {
+    boolean ownRun =
+        trainingRun
+            .getParticipantRef()
+            .getUserRefId()
+            .equals(securityService.getUserRefIdFromUserAndGroup());
+    return ownRun
+        ? traineeSandboxService.prepareSandbox(trainingRun, securityService.getOidcSub())
+        : new SandboxPreparation(traineeSandboxService.refreshSandbox(trainingRun), false);
   }
 
   /**
@@ -272,6 +283,12 @@ public class TrainingRunFacade {
    * the run as started. If any step inside the try block fails — creating the run, assigning a
    * sandbox, or auditing the run as started — the acquisition lock is released before the exception
    * is rethrown.
+   *
+   * <p>When the user has no running run but has a finished one, creates nothing and allocates no
+   * sandbox: the response names the latest such run and flags {@code runCompleted}.
+   *
+   * <p>No run is created once the instance has ended; its access token still reaches a run that
+   * exists, for the short while the token is accepted.
    *
    * <p>When trainees of the instance allocate their own sandboxes, the run is entered only once its
    * sandbox is ready; until then the response carries no level and keeps the user on the run
@@ -291,12 +308,21 @@ public class TrainingRunFacade {
       return accessTrainingRunWithOwnSandbox(trainingInstance, accessToken, participantRefId);
     }
     Optional<TrainingRun> accessedTrainingRun =
-        trainingRunService.findRunningTrainingRunOfUser(accessToken, participantRefId);
+        trainingInstance.isLocalEnvironment()
+            ? trainingRunService.findUnfinishedTrainingRunOfUser(accessToken, participantRefId)
+            : trainingRunService.findRunningTrainingRunOfUser(accessToken, participantRefId);
     if (accessedTrainingRun.isPresent()) {
       TrainingRun trainingRun =
           trainingRunService.resumeTrainingRun(accessedTrainingRun.get().getId());
-      return convertToAccessTrainingRunDTO(trainingRun);
+      return convertToAccessTrainingRunDTO(
+          trainingRun, findSandboxStateOfOrganizerAllocated(trainingRun));
     }
+    Optional<TrainingRun> completedTrainingRun =
+        trainingRunService.findLatestCompletedTrainingRunOfUser(accessToken, participantRefId);
+    if (completedTrainingRun.isPresent()) {
+      return convertToCompletedRunDTO(completedTrainingRun.get());
+    }
+    trainingRunService.checkTrainingInstanceNotEnded(trainingInstance);
     // Check if the user already clicked access training run, in that case, it returns an exception
     // (it prevents concurrent accesses).
     trainingRunService.trAcquisitionLockToPreventManyRequestsFromSameUser(
@@ -310,7 +336,8 @@ public class TrainingRunFacade {
         trainingRunService.assignSandbox(trainingRun, trainingInstance.getPoolId());
       }
       trainingRunService.auditTrainingRunStarted(trainingRun);
-      return convertToAccessTrainingRunDTO(trainingRun);
+      return convertToAccessTrainingRunDTO(
+          trainingRun, trainingInstance.isLocalEnvironment() ? null : SandboxAccessState.READY);
     } catch (Exception e) {
       // delete/rollback acquisition lock when no training run either sandbox is assigned
       trainingRunService.deleteTrAcquisitionLockToPreventManyRequestsFromSameUser(
@@ -320,35 +347,47 @@ public class TrainingRunFacade {
   }
 
   /**
+   * Reports the state of the sandbox an organizer allocated to a run, or nothing for a run in a
+   * local environment, which has no sandbox.
+   */
+  private SandboxAccessState findSandboxStateOfOrganizerAllocated(TrainingRun trainingRun) {
+    if (trainingRun.getTrainingInstance().isLocalEnvironment()) {
+      return null;
+    }
+    return traineeSandboxService.findReadinessOfAllocatedSandbox(trainingRun).accessState();
+  }
+
+  /**
    * Accesses a training instance whose trainees allocate their own sandboxes. Enters the user's
    * running run of the instance once its sandbox is ready, starting the run when the sandbox is its
    * first. Otherwise keeps the user on the run overview: creates the run when there is none, gives
    * it a sandbox unless the user already has an active sandbox elsewhere, and lists the user's
-   * sandboxes. A user whose active sandbox keeps the instance from giving them one gets no run.
+   * sandboxes. A user whose active sandbox keeps the instance from giving them one gets no run. A
+   * user whose run is finished gets that run's results, and its sandbox is asked to be removed once
+   * more in case an earlier removal failed.
    *
-   * @throws EntityConflictException when the instance has ended, which its access token is still
-   *     accepted for a short while
+   * @throws EntityConflictException when the instance has ended and the user has no run to resume,
+   *     which its access token is still accepted for a short while
    */
   private AccessTrainingRunDTO accessTrainingRunWithOwnSandbox(
       TrainingInstance trainingInstance, String accessToken, Long participantRefId) {
-    if (trainingInstance.getEndTime().isBefore(LocalDateTime.now(Clock.systemUTC()))) {
-      throw new EntityConflictException(
-          new EntityErrorDetail(
-              TrainingInstance.class,
-              "id",
-              Long.class,
-              trainingInstance.getId(),
-              "The training instance has ended, so no sandbox can be allocated for it."));
-    }
     String userSub = securityService.getOidcSub();
     traineeSandboxService.lockUser(participantRefId);
     Optional<TrainingRun> existingRun =
         trainingRunService.findUnfinishedTrainingRunOfUser(accessToken, participantRefId);
     if (existingRun.isPresent()) {
+      trainingRunService.checkTrainingRunResumable(existingRun.get());
       return enterTrainingRunWithOwnSandbox(existingRun.get(), userSub);
     }
+    Optional<TrainingRun> completedTrainingRun =
+        trainingRunService.findLatestCompletedTrainingRunOfUser(accessToken, participantRefId);
+    if (completedTrainingRun.isPresent()) {
+      traineeSandboxService.removeSandboxOfFinishedRun(completedTrainingRun.get());
+      return convertToCompletedRunDTO(completedTrainingRun.get());
+    }
+    trainingRunService.checkTrainingInstanceNotEnded(trainingInstance);
     if (!traineeSandboxService.canProvideSandbox(userSub, trainingInstance.getPoolId())) {
-      return convertToRunOverviewDTO(trainingInstance, null, false);
+      return convertToRunOverviewDTO(trainingInstance, null, false, SandboxAccessState.BLOCKED);
     }
     trainingRunService.trAcquisitionLockToPreventManyRequestsFromSameUser(
         participantRefId, trainingInstance.getId(), accessToken);
@@ -370,24 +409,62 @@ public class TrainingRunFacade {
    */
   private AccessTrainingRunDTO enterTrainingRunWithOwnSandbox(
       TrainingRun trainingRun, String userSub) {
-    SandboxReadiness readiness = traineeSandboxService.prepareSandbox(trainingRun, userSub);
-    if (readiness == SandboxReadiness.FIRST_READY) {
-      trainingRunService.auditTrainingRunStarted(trainingRun);
-      return convertToAccessTrainingRunDTO(trainingRun);
-    }
-    if (readiness == SandboxReadiness.READY) {
-      return convertToAccessTrainingRunDTO(
-          trainingRunService.resumeTrainingRun(trainingRun.getId()));
-    }
-    return convertToRunOverviewDTO(trainingRun.getTrainingInstance(), trainingRun.getId(), false);
+    return enterOrKeepOnOverview(
+        trainingRun, traineeSandboxService.prepareSandbox(trainingRun, userSub));
   }
 
   /**
-   * Builds a response that keeps the trainee on the run overview: no level, and the sandboxes the
-   * logged in user allocated for themselves.
+   * Enters the run when its sandbox is ready, auditing the run as started when the sandbox is its
+   * first, and otherwise keeps the user on the run overview with the state of the sandbox.
+   */
+  private AccessTrainingRunDTO enterOrKeepOnOverview(
+      TrainingRun trainingRun, SandboxPreparation preparation) {
+    SandboxReadiness readiness = preparation.readiness();
+    if (readiness == SandboxReadiness.FIRST_READY) {
+      trainingRunService.auditTrainingRunStarted(trainingRun);
+      return convertToAccessTrainingRunDTO(trainingRun, preparation.accessState());
+    }
+    if (readiness == SandboxReadiness.READY) {
+      return convertToAccessTrainingRunDTO(
+          trainingRunService.resumeTrainingRun(trainingRun.getId()), preparation.accessState());
+    }
+    return convertToRunOverviewDTO(
+        trainingRun.getTrainingInstance(),
+        trainingRun.getId(),
+        readiness == SandboxReadiness.NONE,
+        preparation.accessState());
+  }
+
+  /**
+   * Builds a response telling the trainee that the given run is already completed: it names the run
+   * and the instance, carries no level and flags {@code runCompleted}.
+   */
+  private AccessTrainingRunDTO convertToCompletedRunDTO(TrainingRun completedRun) {
+    TrainingInstance trainingInstance = completedRun.getTrainingInstance();
+    AccessTrainingRunDTO accessTrainingRunDTO = new AccessTrainingRunDTO();
+    accessTrainingRunDTO.setTrainingRunID(completedRun.getId());
+    accessTrainingRunDTO.setRunCompleted(true);
+    accessTrainingRunDTO.setInstanceId(trainingInstance.getId());
+    accessTrainingRunDTO.setDefinitionId(trainingInstance.getTrainingDefinition().getId());
+    accessTrainingRunDTO.setTrainingInstanceTitle(trainingInstance.getTitle());
+    accessTrainingRunDTO.setShowStepperBar(trainingInstance.isShowStepperBar());
+    accessTrainingRunDTO.setBackwardMode(trainingInstance.isBackwardMode());
+    accessTrainingRunDTO.setLocalEnvironment(trainingInstance.isLocalEnvironment());
+    accessTrainingRunDTO.setManaged(trainingInstance.isManaged());
+    accessTrainingRunDTO.setSandboxDefinitionId(trainingInstance.getSandboxDefinitionId());
+    return accessTrainingRunDTO;
+  }
+
+  /**
+   * Builds a response that keeps the trainee on the run overview: no level, the state of the run's
+   * sandbox, the sandboxes the logged in user allocated for themselves and, when another sandbox of
+   * theirs blocks the run's, that one.
    */
   private AccessTrainingRunDTO convertToRunOverviewDTO(
-      TrainingInstance trainingInstance, Long trainingRunId, boolean allowAllocate) {
+      TrainingInstance trainingInstance,
+      Long trainingRunId,
+      boolean allowAllocate,
+      SandboxAccessState sandboxState) {
     AccessTrainingRunDTO accessTrainingRunDTO = new AccessTrainingRunDTO();
     accessTrainingRunDTO.setTrainingRunID(trainingRunId);
     accessTrainingRunDTO.setInstanceId(trainingInstance.getId());
@@ -395,9 +472,14 @@ public class TrainingRunFacade {
     accessTrainingRunDTO.setTrainingInstanceTitle(trainingInstance.getTitle());
     accessTrainingRunDTO.setShowStepperBar(trainingInstance.isShowStepperBar());
     accessTrainingRunDTO.setBackwardMode(trainingInstance.isBackwardMode());
+    accessTrainingRunDTO.setManaged(trainingInstance.isManaged());
     accessTrainingRunDTO.setSandboxDefinitionId(trainingInstance.getSandboxDefinitionId());
     accessTrainingRunDTO.setAllowAllocate(allowAllocate);
+    accessTrainingRunDTO.setSandboxState(sandboxState);
     accessTrainingRunDTO.setActiveSandboxes(findOwnSandboxesForOverview());
+    if (sandboxState == SandboxAccessState.BLOCKED) {
+      accessTrainingRunDTO.setBlockingSandbox(findBlockingSandboxForOverview());
+    }
     return accessTrainingRunDTO;
   }
 
@@ -415,7 +497,24 @@ public class TrainingRunFacade {
     }
   }
 
-  private AccessTrainingRunDTO convertToAccessTrainingRunDTO(TrainingRun trainingRun) {
+  /** Finds the logged in user's sandbox that blocks another, or none when it cannot be found */
+  private TraineeSandboxDTO findBlockingSandboxForOverview() {
+    try {
+      return traineeSandboxService.findBlockingSandbox(securityService.getOidcSub()).orElse(null);
+    } catch (MicroserviceApiException | WebClientException ex) {
+      LOG.warn("Could not find the sandbox of the logged in user that blocks another", ex);
+      return null;
+    }
+  }
+
+  /**
+   * Builds the response that enters a run: its current level and the context around it, with the
+   * solution and hints the trainee already took in that level.
+   *
+   * @param sandboxState the state of the run's sandbox, null when the run has none to report
+   */
+  private AccessTrainingRunDTO convertToAccessTrainingRunDTO(
+      TrainingRun trainingRun, SandboxAccessState sandboxState) {
     AccessTrainingRunDTO accessTrainingRunDTO = new AccessTrainingRunDTO();
     accessTrainingRunDTO.setTrainingRunID(trainingRun.getId());
     accessTrainingRunDTO.setAbstractLevelDTO(getAbstractLevelDTO(trainingRun.getCurrentLevel()));
@@ -423,6 +522,7 @@ public class TrainingRunFacade {
     accessTrainingRunDTO.setInfoAboutLevels(
         getInfoAboutLevels(trainingRun.getCurrentLevel().getTrainingDefinition().getId()));
     accessTrainingRunDTO.setSandboxInstanceRefId(trainingRun.getSandboxInstanceRefId());
+    accessTrainingRunDTO.setSandboxState(sandboxState);
     accessTrainingRunDTO.setInstanceId(trainingRun.getTrainingInstance().getId());
     accessTrainingRunDTO.setDefinitionId(
         trainingRun.getTrainingInstance().getTrainingDefinition().getId());
@@ -442,6 +542,19 @@ public class TrainingRunFacade {
           securityService.getBearerToken(),
           trainingRun.getParticipantRef().getUserRefId(),
           trainingRun.getTrainingInstance().getSandboxDefinitionId());
+    }
+    if (Hibernate.unproxy(trainingRun.getCurrentLevel()) instanceof TrainingLevel trainingLevel) {
+      if (trainingRun.isSolutionTaken()) {
+        accessTrainingRunDTO.setTakenSolution(trainingLevel.getSolution());
+      }
+      trainingRun
+          .getHintInfoList()
+          .forEach(
+              hintInfo -> {
+                if (hintInfo.getTrainingLevelId().equals(trainingRun.getCurrentLevel().getId())) {
+                  accessTrainingRunDTO.getTakenHints().add(hintMapper.mapToDTO(hintInfo));
+                }
+              });
     }
     return accessTrainingRunDTO;
   }
@@ -646,19 +759,6 @@ public class TrainingRunFacade {
     if (traineeSandboxService.isEnabledFor(trainingRun.getTrainingInstance())) {
       traineeSandboxService.removeSandboxOfFinishedRun(trainingRun);
     }
-  }
-
-  /**
-   * Archive training run.
-   *
-   * @param trainingRunId id of Training Run to be archived.
-   */
-  @PreAuthorize(
-      "hasAuthority(T(cz.cyberrange.platform.training.service.enums.RoleTypeSecurity).ROLE_TRAINING_ADMINISTRATOR)"
-          + "or @securityService.isOrganizerOfGivenTrainingRun(#trainingRunId)")
-  @TransactionalWO
-  public void archiveTrainingRun(Long trainingRunId) {
-    trainingRunService.archiveTrainingRun(trainingRunId);
   }
 
   /**

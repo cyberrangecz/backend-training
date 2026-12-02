@@ -360,6 +360,75 @@ public class TrainingRunServiceTest {
   }
 
   @Test
+  public void getTrainingInstanceForParticularAccessTokenNamesUnknownToken() {
+    EntityNotFoundException thrown =
+        assertThrows(
+            EntityNotFoundException.class,
+            () -> trainingRunService.getTrainingInstanceForParticularAccessToken("pass-1234"));
+
+    assertEquals(
+        "There is no active training session matching access token.",
+        thrown.getEntityErrorDetail().getReason());
+  }
+
+  @Test
+  public void getTrainingInstanceForParticularAccessTokenNamesStartTimeOfNotStartedInstance() {
+    TrainingInstance futureInstance = testDataFactory.getOngoingInstance();
+    futureInstance.setStartTime(LocalDateTime.of(2999, 1, 2, 9, 30));
+    futureInstance.setEndTime(LocalDateTime.of(2999, 1, 2, 12, 0));
+    given(trainingInstanceRepository.findByAccessToken("pass-1234"))
+        .willReturn(Optional.of(futureInstance));
+
+    EntityNotFoundException thrown =
+        assertThrows(
+            EntityNotFoundException.class,
+            () -> trainingRunService.getTrainingInstanceForParticularAccessToken("pass-1234"));
+
+    assertEquals(
+        "The training instance has not started yet. It starts at 2999-01-02 09:30 UTC.",
+        thrown.getEntityErrorDetail().getReason());
+  }
+
+  @Test
+  public void getTrainingInstanceForParticularAccessTokenNamesEndTimeOfLongEndedInstance() {
+    TrainingInstance endedInstance = testDataFactory.getOngoingInstance();
+    endedInstance.setStartTime(LocalDateTime.of(2001, 1, 2, 9, 30));
+    endedInstance.setEndTime(LocalDateTime.of(2001, 1, 2, 12, 0));
+    given(trainingInstanceRepository.findByAccessToken("pass-1234"))
+        .willReturn(Optional.of(endedInstance));
+
+    EntityNotFoundException thrown =
+        assertThrows(
+            EntityNotFoundException.class,
+            () -> trainingRunService.getTrainingInstanceForParticularAccessToken("pass-1234"));
+
+    assertEquals(
+        "The training instance ended at 2001-01-02 12:00 UTC. A training run in it can no longer"
+            + " be started or resumed.",
+        thrown.getEntityErrorDetail().getReason());
+  }
+
+  @Test
+  public void checkTrainingInstanceNotEndedRefusesEndedInstanceWithTheTextOfResuming() {
+    TrainingInstance endedInstance = testDataFactory.getOngoingInstance();
+    endedInstance.setEndTime(LocalDateTime.now(Clock.systemUTC()).minusMinutes(1));
+    trainingRun1.setTrainingInstance(endedInstance);
+
+    EntityConflictException refusedStart =
+        assertThrows(
+            EntityConflictException.class,
+            () -> trainingRunService.checkTrainingInstanceNotEnded(endedInstance));
+    EntityConflictException refusedResume =
+        assertThrows(
+            EntityConflictException.class,
+            () -> trainingRunService.checkTrainingRunResumable(trainingRun1));
+
+    assertEquals(
+        refusedStart.getEntityErrorDetail().getReason(),
+        refusedResume.getEntityErrorDetail().getReason());
+  }
+
+  @Test
   public void moveToNextLevel() {
     List<AbstractLevel> levels = new ArrayList<>();
     levels.add(trainingLevel);
@@ -866,6 +935,59 @@ public class TrainingRunServiceTest {
   }
 
   @Test
+  public void getHintTakenTwiceChargesPenaltyOnce() {
+    given(trainingRunRepository.findByIdWithLevel(any(Long.class)))
+        .willReturn(Optional.of(trainingRun1));
+    given(hintRepository.findById(any(Long.class))).willReturn(Optional.of(hint1));
+    trainingRunService.getHint(trainingRun1.getId(), hint1.getId());
+    Hint secondResult = trainingRunService.getHint(trainingRun1.getId(), hint1.getId());
+    assertEquals(hint1, secondResult);
+    assertEquals(hint1.getHintPenalty(), (Integer) trainingRun1.getCurrentPenalty());
+    assertEquals(1, trainingRun1.getHintInfoList().size());
+    then(auditEventService).should(times(1)).auditHintTakenAction(trainingRun1, hint1);
+  }
+
+  @Test
+  public void getHintChargesEveryDifferentHintOnce() {
+    Hint secondHint = testDataFactory.getHint2();
+    secondHint.setId(2L);
+    secondHint.setTrainingLevel(trainingLevel);
+    given(trainingRunRepository.findByIdWithLevel(any(Long.class)))
+        .willReturn(Optional.of(trainingRun1));
+    given(hintRepository.findById(hint1.getId())).willReturn(Optional.of(hint1));
+    given(hintRepository.findById(secondHint.getId())).willReturn(Optional.of(secondHint));
+
+    trainingRunService.getHint(trainingRun1.getId(), hint1.getId());
+    trainingRunService.getHint(trainingRun1.getId(), secondHint.getId());
+    trainingRunService.getHint(trainingRun1.getId(), secondHint.getId());
+
+    assertEquals(
+        hint1.getHintPenalty() + secondHint.getHintPenalty(), trainingRun1.getCurrentPenalty());
+    assertEquals(2, trainingRun1.getHintInfoList().size());
+    then(auditEventService).should(times(1)).auditHintTakenAction(trainingRun1, hint1);
+    then(auditEventService).should(times(1)).auditHintTakenAction(trainingRun1, secondHint);
+  }
+
+  @Test
+  public void findLatestCompletedTrainingRunOfUserReturnsNewestRun() {
+    given(trainingRunRepository.findCompletedTrainingRunsOfUser("token", 3L))
+        .willReturn(List.of(trainingRun2, trainingRun1));
+
+    assertEquals(
+        Optional.of(trainingRun2),
+        trainingRunService.findLatestCompletedTrainingRunOfUser("token", 3L));
+  }
+
+  @Test
+  public void findLatestCompletedTrainingRunOfUserWithoutCompletedRunIsEmpty() {
+    given(trainingRunRepository.findCompletedTrainingRunsOfUser("token", 3L))
+        .willReturn(List.of());
+
+    assertEquals(
+        Optional.empty(), trainingRunService.findLatestCompletedTrainingRunOfUser("token", 3L));
+  }
+
+  @Test
   public void getHintonGameLevel() {
     given(trainingRunRepository.findByIdWithLevel(trainingRun2.getId()))
         .willReturn(Optional.of(trainingRun2));
@@ -975,8 +1097,8 @@ public class TrainingRunServiceTest {
   }
 
   @Test
-  public void getHintOnArchivedRunIsRefused() {
-    trainingRun1.setState(TRState.ARCHIVED);
+  public void getHintOnFinishedRunIsRefused() {
+    trainingRun1.setState(TRState.FINISHED);
     int penalty = trainingRun1.getCurrentPenalty();
     given(trainingRunRepository.findByIdWithLevel(trainingRun1.getId()))
         .willReturn(Optional.of(trainingRun1));
@@ -987,21 +1109,6 @@ public class TrainingRunServiceTest {
 
     assertEquals(penalty, trainingRun1.getCurrentPenalty());
     then(auditEventService).shouldHaveNoInteractions();
-  }
-
-  @Test
-  public void archiveTrainingRunAlreadyArchivedChangesNothing() {
-    trainingRun1.setState(TRState.ARCHIVED);
-    trainingRun1.setSandboxInstanceRefId(null);
-    trainingRun1.setPreviousSandboxInstanceRefId("previous-sandbox");
-    given(trainingRunRepository.findById(trainingRun1.getId()))
-        .willReturn(Optional.of(trainingRun1));
-
-    trainingRunService.archiveTrainingRun(trainingRun1.getId());
-
-    assertEquals("previous-sandbox", trainingRun1.getPreviousSandboxInstanceRefId());
-    then(trAcquisitionLockRepository).shouldHaveNoInteractions();
-    then(trainingRunRepository).should(never()).save(any(TrainingRun.class));
   }
 
   @Test

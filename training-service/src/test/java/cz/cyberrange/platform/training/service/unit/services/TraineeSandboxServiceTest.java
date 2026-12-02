@@ -12,6 +12,7 @@ import static org.mockito.BDDMockito.then;
 import static org.mockito.Mockito.never;
 
 import cz.cyberrange.platform.training.api.dto.run.TraineeSandboxDTO;
+import cz.cyberrange.platform.training.api.enums.SandboxAccessState;
 import cz.cyberrange.platform.training.api.exceptions.ForbiddenException;
 import cz.cyberrange.platform.training.api.exceptions.MicroserviceApiException;
 import cz.cyberrange.platform.training.api.exceptions.TooManyRequestsException;
@@ -23,6 +24,7 @@ import cz.cyberrange.platform.training.persistence.model.TrainingRun;
 import cz.cyberrange.platform.training.persistence.repository.TrainingRunRepository;
 import cz.cyberrange.platform.training.persistence.repository.UserRefRepository;
 import cz.cyberrange.platform.training.service.services.TraineeSandboxService;
+import cz.cyberrange.platform.training.service.services.TraineeSandboxService.SandboxPreparation;
 import cz.cyberrange.platform.training.service.services.TraineeSandboxService.SandboxReadiness;
 import cz.cyberrange.platform.training.service.services.api.SandboxApiService;
 import java.time.LocalDateTime;
@@ -104,9 +106,31 @@ class TraineeSandboxServiceTest {
     given(sandboxApiService.findAllocationUnit(7))
         .willReturn(Optional.of(unit(7, null, BUILDING, null)));
 
-    assertEquals(SandboxReadiness.NOT_READY, traineeSandboxService.refreshSandbox(trainingRun));
+    assertEquals(SandboxReadiness.PREPARING, traineeSandboxService.refreshSandbox(trainingRun));
 
     then(trainingRunRepository).should(never()).save(any());
+  }
+
+  @Test
+  void refreshSandboxWhoseBuildFailed() {
+    trainingRun.setSandboxInstanceAllocationId(7);
+    given(sandboxApiService.findAllocationUnit(7))
+        .willReturn(Optional.of(unit(7, null, FAILED, null)));
+
+    assertEquals(SandboxReadiness.FAILED, traineeSandboxService.refreshSandbox(trainingRun));
+  }
+
+  @Test
+  void refreshSandboxWhoseRemovalFailedReleasesItAndReportsFailure() {
+    trainingRun.setSandboxInstanceAllocationId(7);
+    trainingRun.setSandboxInstanceRefId(SANDBOX_ID);
+    given(sandboxApiService.findAllocationUnit(7))
+        .willReturn(Optional.of(unit(7, SANDBOX_ID, FINISHED, FAILED)));
+
+    assertEquals(SandboxReadiness.FAILED, traineeSandboxService.refreshSandbox(trainingRun));
+
+    assertNull(trainingRun.getSandboxInstanceRefId());
+    assertEquals(SANDBOX_ID, trainingRun.getPreviousSandboxInstanceRefId());
   }
 
   @Test
@@ -154,7 +178,7 @@ class TraineeSandboxServiceTest {
     given(sandboxApiService.findAllocationUnit(7))
         .willReturn(Optional.of(unit(7, null, FINISHED, BUILDING)));
 
-    assertEquals(SandboxReadiness.NOT_READY, traineeSandboxService.refreshSandbox(trainingRun));
+    assertEquals(SandboxReadiness.REMOVING, traineeSandboxService.refreshSandbox(trainingRun));
 
     assertNull(trainingRun.getSandboxInstanceRefId());
     assertEquals(SANDBOX_ID, trainingRun.getPreviousSandboxInstanceRefId());
@@ -208,10 +232,66 @@ class TraineeSandboxServiceTest {
         .willReturn(Optional.of(unit(9, null, BUILDING, null)));
 
     assertEquals(
-        SandboxReadiness.NOT_READY, traineeSandboxService.prepareSandbox(trainingRun, USER_SUB));
+        SandboxReadiness.PREPARING,
+        traineeSandboxService.prepareSandbox(trainingRun, USER_SUB).readiness());
 
     assertEquals(9, trainingRun.getSandboxInstanceAllocationId());
     then(trainingRunRepository).should().save(trainingRun);
+  }
+
+  @Test
+  void prepareSandboxOfRunNeverHavingOneIsNotAReplacement() {
+    given(sandboxApiService.findAllocationUnitsCreatedBy(USER_SUB)).willReturn(List.of());
+    given(sandboxApiService.allocateSandboxForTrainee(4L, "linux-1234"))
+        .willReturn(Optional.of(unit(9, null, BUILDING, null)));
+
+    SandboxPreparation preparation = traineeSandboxService.prepareSandbox(trainingRun, USER_SUB);
+
+    assertFalse(preparation.replacedMissingSandbox());
+    assertEquals(SandboxAccessState.PREPARING, preparation.accessState());
+  }
+
+  @Test
+  void prepareSandboxReplacesSandboxThatIsGoneAndSaysSo() {
+    trainingRun.setSandboxInstanceAllocationId(7);
+    trainingRun.setSandboxInstanceRefId(SANDBOX_ID);
+    given(sandboxApiService.findAllocationUnit(7)).willReturn(Optional.empty());
+    given(sandboxApiService.findAllocationUnitsCreatedBy(USER_SUB)).willReturn(List.of());
+    given(sandboxApiService.allocateSandboxForTrainee(4L, "linux-1234"))
+        .willReturn(Optional.of(unit(9, null, BUILDING, null)));
+
+    SandboxPreparation preparation = traineeSandboxService.prepareSandbox(trainingRun, USER_SUB);
+
+    assertEquals(SandboxReadiness.PREPARING, preparation.readiness());
+    assertTrue(preparation.replacedMissingSandbox());
+    assertEquals(SandboxAccessState.REPLACED, preparation.accessState());
+    assertEquals(9, trainingRun.getSandboxInstanceAllocationId());
+  }
+
+  @Test
+  void prepareSandboxOfRunWhoseFirstSandboxNeverGotReadyIsNotAReplacement() {
+    trainingRun.setSandboxInstanceAllocationId(7);
+    given(sandboxApiService.findAllocationUnit(7)).willReturn(Optional.empty());
+    given(sandboxApiService.findAllocationUnitsCreatedBy(USER_SUB)).willReturn(List.of());
+    given(sandboxApiService.allocateSandboxForTrainee(4L, "linux-1234"))
+        .willReturn(Optional.of(unit(9, null, BUILDING, null)));
+
+    SandboxPreparation preparation = traineeSandboxService.prepareSandbox(trainingRun, USER_SUB);
+
+    assertFalse(preparation.replacedMissingSandbox());
+    assertEquals(SandboxAccessState.PREPARING, preparation.accessState());
+  }
+
+  @Test
+  void prepareSandboxOfRunLosingItsSandboxWhileBlockedReportsBlocked() {
+    trainingRun.setSandboxInstanceAllocationId(7);
+    given(sandboxApiService.findAllocationUnit(7)).willReturn(Optional.empty());
+    given(sandboxApiService.findAllocationUnitsCreatedBy(USER_SUB))
+        .willReturn(List.of(unit(5, 99L, SANDBOX_ID, FINISHED, null)));
+
+    SandboxPreparation preparation = traineeSandboxService.prepareSandbox(trainingRun, USER_SUB);
+
+    assertEquals(SandboxAccessState.BLOCKED, preparation.accessState());
   }
 
   @Test
@@ -220,7 +300,8 @@ class TraineeSandboxServiceTest {
         .willReturn(List.of(unit(5, 99L, SANDBOX_ID, FINISHED, null)));
 
     assertEquals(
-        SandboxReadiness.NOT_READY, traineeSandboxService.prepareSandbox(trainingRun, USER_SUB));
+        SandboxReadiness.BLOCKED,
+        traineeSandboxService.prepareSandbox(trainingRun, USER_SUB).readiness());
 
     then(sandboxApiService).should(never()).allocateSandboxForTrainee(anyLong(), any());
     assertNull(trainingRun.getSandboxInstanceAllocationId());
@@ -235,7 +316,8 @@ class TraineeSandboxServiceTest {
     given(sandboxApiService.findAllocationUnit(5)).willReturn(Optional.of(unused));
 
     assertEquals(
-        SandboxReadiness.FIRST_READY, traineeSandboxService.prepareSandbox(trainingRun, USER_SUB));
+        SandboxReadiness.FIRST_READY,
+        traineeSandboxService.prepareSandbox(trainingRun, USER_SUB).readiness());
 
     assertEquals(5, trainingRun.getSandboxInstanceAllocationId());
     assertEquals(SANDBOX_ID, trainingRun.getSandboxInstanceRefId());
@@ -252,14 +334,15 @@ class TraineeSandboxServiceTest {
         .willReturn(List.of(otherRun));
 
     assertEquals(
-        SandboxReadiness.NOT_READY, traineeSandboxService.prepareSandbox(trainingRun, USER_SUB));
+        SandboxReadiness.BLOCKED,
+        traineeSandboxService.prepareSandbox(trainingRun, USER_SUB).readiness());
 
     assertNull(trainingRun.getSandboxInstanceAllocationId());
     then(sandboxApiService).should(never()).allocateSandboxForTrainee(anyLong(), any());
   }
 
   @Test
-  void prepareSandboxDoesNotAdoptSandboxAnArchivedRunWorkedIn() {
+  void prepareSandboxDoesNotAdoptSandboxAPreviousRunWorkedIn() {
     given(sandboxApiService.findAllocationUnitsCreatedBy(USER_SUB))
         .willReturn(List.of(unit(5, SANDBOX_ID, FINISHED, null)));
     given(trainingRunRepository.findAllBySandboxInstanceAllocationIds(List.of(5)))
@@ -270,7 +353,8 @@ class TraineeSandboxServiceTest {
         .willReturn(true);
 
     assertEquals(
-        SandboxReadiness.NOT_READY, traineeSandboxService.prepareSandbox(trainingRun, USER_SUB));
+        SandboxReadiness.BLOCKED,
+        traineeSandboxService.prepareSandbox(trainingRun, USER_SUB).readiness());
 
     assertNull(trainingRun.getSandboxInstanceAllocationId());
   }
@@ -282,7 +366,8 @@ class TraineeSandboxServiceTest {
         .willReturn(Optional.empty());
 
     assertEquals(
-        SandboxReadiness.NOT_READY, traineeSandboxService.prepareSandbox(trainingRun, USER_SUB));
+        SandboxReadiness.PREPARING,
+        traineeSandboxService.prepareSandbox(trainingRun, USER_SUB).readiness());
 
     assertNull(trainingRun.getSandboxInstanceAllocationId());
     then(trainingRunRepository).should(never()).save(any());
@@ -365,9 +450,69 @@ class TraineeSandboxServiceTest {
     assertEquals(
         List.of(true, false, true, false, true),
         sandboxes.stream().map(TraineeSandboxDTO::isAllowRemove).toList());
+    assertEquals(
+        List.of(false, true, false, false, false),
+        sandboxes.stream().map(TraineeSandboxDTO::isBuilding).toList());
     assertEquals("Linux basics", sandboxes.get(0).getTrainingInstanceTitle());
     assertEquals(1L, sandboxes.get(0).getTrainingInstanceId());
     assertNull(sandboxes.get(1).getTrainingInstanceTitle());
+  }
+
+  @Test
+  void findBlockingSandboxNamesTheInstanceAndRunHoldingIt() {
+    AllocationUnitInfo building = unit(5, 99L, null, BUILDING, null);
+    given(sandboxApiService.findAllocationUnitsCreatedBy(USER_SUB)).willReturn(List.of(building));
+    trainingRun.setSandboxInstanceAllocationId(5);
+    given(trainingRunRepository.findAllBySandboxInstanceAllocationIds(List.of(5)))
+        .willReturn(List.of(trainingRun));
+
+    TraineeSandboxDTO blocking = traineeSandboxService.findBlockingSandbox(USER_SUB).orElseThrow();
+
+    assertEquals(5, blocking.getId());
+    assertEquals(2L, blocking.getTrainingRunId());
+    assertEquals(1L, blocking.getTrainingInstanceId());
+    assertEquals("Linux basics", blocking.getTrainingInstanceTitle());
+    assertTrue(blocking.isBuilding());
+    assertFalse(blocking.isAllowRemove());
+  }
+
+  @Test
+  void findBlockingSandboxWithoutActiveSandbox() {
+    given(sandboxApiService.findAllocationUnitsCreatedBy(USER_SUB))
+        .willReturn(List.of(unit(5, 99L, null, FAILED, null)));
+
+    assertTrue(traineeSandboxService.findBlockingSandbox(USER_SUB).isEmpty());
+  }
+
+  @Test
+  void findReadinessOfAllocatedSandboxIsGoneWhenTheUnitDoesNotExist() {
+    trainingRun.setSandboxInstanceAllocationId(7);
+    given(sandboxApiService.findAllocationUnit(7)).willReturn(Optional.empty());
+
+    assertEquals(
+        SandboxReadiness.NONE, traineeSandboxService.findReadinessOfAllocatedSandbox(trainingRun));
+  }
+
+  @Test
+  void findReadinessOfAllocatedSandboxTakesAnUnreadableUnitAsReady() {
+    trainingRun.setSandboxInstanceAllocationId(7);
+    given(sandboxApiService.findAllocationUnit(7))
+        .willThrow(
+            new MicroserviceApiException(HttpStatus.FORBIDDEN, PythonApiError.of("Forbidden.")));
+
+    assertEquals(
+        SandboxReadiness.READY, traineeSandboxService.findReadinessOfAllocatedSandbox(trainingRun));
+  }
+
+  @Test
+  void findReadinessOfAllocatedSandboxReportsAUnitBeingRemoved() {
+    trainingRun.setSandboxInstanceAllocationId(7);
+    given(sandboxApiService.findAllocationUnit(7))
+        .willReturn(Optional.of(unit(7, null, FINISHED, BUILDING)));
+
+    assertEquals(
+        SandboxReadiness.REMOVING,
+        traineeSandboxService.findReadinessOfAllocatedSandbox(trainingRun));
   }
 
   @Test
