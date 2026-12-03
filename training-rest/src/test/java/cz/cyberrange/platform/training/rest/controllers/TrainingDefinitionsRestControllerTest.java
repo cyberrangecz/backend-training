@@ -261,7 +261,9 @@ public class TrainingDefinitionsRestControllerTest {
 
   @Test
   public void createTrainingDefinition() throws Exception {
-    given(trainingDefinitionFacade.create(any(TrainingDefinitionCreateDTO.class), eq(List.of()), eq(false)))
+    given(
+            trainingDefinitionFacade.create(
+                any(TrainingDefinitionCreateDTO.class), eq(List.of()), eq(false)))
         .willReturn(trainingDefinitionDTO1);
     MockHttpServletResponse result =
         mockMvc
@@ -308,10 +310,7 @@ public class TrainingDefinitionsRestControllerTest {
       throws Exception {
     given(
             trainingDefinitionFacade.update(
-                eq(DEFINITION_ID),
-                any(TrainingDefinitionUpdateDTO.class),
-                eq(List.of()),
-                eq(true)))
+                eq(DEFINITION_ID), any(TrainingDefinitionUpdateDTO.class), eq(List.of()), eq(true)))
         .willReturn(trainingDefinitionDTO1);
 
     mockMvc
@@ -320,8 +319,7 @@ public class TrainingDefinitionsRestControllerTest {
 
     then(trainingDefinitionFacade)
         .should()
-        .update(
-            eq(DEFINITION_ID), any(TrainingDefinitionUpdateDTO.class), eq(List.of()), eq(true));
+        .update(eq(DEFINITION_ID), any(TrainingDefinitionUpdateDTO.class), eq(List.of()), eq(true));
   }
 
   @Test
@@ -407,7 +405,9 @@ public class TrainingDefinitionsRestControllerTest {
 
   @Test
   public void createTrainingDefinitionWithFiles_PassesNamedFilesToFacade() throws Exception {
-    given(trainingDefinitionFacade.create(any(TrainingDefinitionCreateDTO.class), anyCollection(), eq(false)))
+    given(
+            trainingDefinitionFacade.create(
+                any(TrainingDefinitionCreateDTO.class), anyCollection(), eq(false)))
         .willReturn(trainingDefinitionDTO1);
 
     mockMvc
@@ -432,7 +432,9 @@ public class TrainingDefinitionsRestControllerTest {
 
   @Test
   public void createTrainingDefinitionWithFiles_NoFilePart() throws Exception {
-    given(trainingDefinitionFacade.create(any(TrainingDefinitionCreateDTO.class), anyCollection(), eq(false)))
+    given(
+            trainingDefinitionFacade.create(
+                any(TrainingDefinitionCreateDTO.class), anyCollection(), eq(false)))
         .willReturn(trainingDefinitionDTO1);
 
     mockMvc
@@ -692,10 +694,8 @@ public class TrainingDefinitionsRestControllerTest {
   public void updateTrainingDefinition_FacadeException() throws Exception {
     willThrow(new EntityConflictException())
         .given(trainingDefinitionFacade)
-        .update(eq(DEFINITION_ID),
-                any(TrainingDefinitionUpdateDTO.class),
-                eq(List.of()),
-                eq(false));
+        .update(
+            eq(DEFINITION_ID), any(TrainingDefinitionUpdateDTO.class), eq(List.of()), eq(false));
     MockHttpServletResponse response =
         mockMvc.perform(putUpdate()).andExpect(status().isConflict()).andReturn().getResponse();
     ApiError error = convertJsonBytesToObject(response.getContentAsString(), ApiError.class);
@@ -709,10 +709,8 @@ public class TrainingDefinitionsRestControllerTest {
   public void updateTrainingDefinition_ConcurrentWrite() throws Exception {
     willThrow(new OptimisticLockingFailureException("Row was updated by another transaction"))
         .given(trainingDefinitionFacade)
-        .update(eq(DEFINITION_ID),
-                any(TrainingDefinitionUpdateDTO.class),
-                eq(List.of()),
-                eq(false));
+        .update(
+            eq(DEFINITION_ID), any(TrainingDefinitionUpdateDTO.class), eq(List.of()), eq(false));
     MockHttpServletResponse response =
         mockMvc.perform(putUpdate()).andExpect(status().isConflict()).andReturn().getResponse();
     ApiError error = convertJsonBytesToObject(response.getContentAsString(), ApiError.class);

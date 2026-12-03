@@ -96,7 +96,8 @@ public class TrainingRun extends AbstractEntity<Long> {
   @ManyToOne(fetch = FetchType.LAZY, optional = false)
   private TrainingInstance trainingInstance;
 
-  // Identifier of the sandbox currently allocated to this run; cleared once its sandbox is released.
+  // Identifier of the sandbox currently allocated to this run; cleared once its sandbox is
+  // released.
   @Column(name = "sandbox_instance_ref_id", length = 36)
   private String sandboxInstanceRefId;
 

@@ -1390,8 +1390,7 @@ class CheatingDetectionsIT extends AbstractIntegrationTest {
 
   @Test
   @DisplayName("archiveCheatingDetectionResults ends the detected-at line with two cells")
-  void archiveCheatingDetectionResults_detectedAtLine_hasLabelAndTimestampCells()
-      throws Exception {
+  void archiveCheatingDetectionResults_detectedAtLine_hasLabelAndTimestampCells() throws Exception {
     String groupCsv = participantGroupCsv(archiveOfDetection());
 
     assertThat(groupCsv.lines().filter(line -> line.startsWith("detected at:,")))

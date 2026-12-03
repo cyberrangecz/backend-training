@@ -29,7 +29,9 @@ public class CsvLineTest {
 
   @Test
   public void neutralisesFormulaThatNeedsQuotingToo() {
-    assertEquals("\"'=HYPERLINK(\"\"http://x\"\",\"\"y\"\")\"\n", CsvLine.of("=HYPERLINK(\"http://x\",\"y\")"));
+    assertEquals(
+        "\"'=HYPERLINK(\"\"http://x\"\",\"\"y\"\")\"\n",
+        CsvLine.of("=HYPERLINK(\"http://x\",\"y\")"));
   }
 
   @Test
@@ -44,7 +46,9 @@ public class CsvLineTest {
 
   @Test
   public void writesNonNumberObjectsThroughStringValue() {
-    assertEquals("true,2026-12-02T10:15\n", CsvLine.of(true, java.time.LocalDateTime.of(2026, 12, 2, 10, 15)));
+    assertEquals(
+        "true,2026-12-02T10:15\n",
+        CsvLine.of(true, java.time.LocalDateTime.of(2026, 12, 2, 10, 15)));
   }
 
   @Test

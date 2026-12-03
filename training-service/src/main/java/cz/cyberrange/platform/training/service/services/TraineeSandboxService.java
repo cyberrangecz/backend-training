@@ -256,8 +256,8 @@ public class TraineeSandboxService {
    *
    * @param trainingRun the training run of the logged in user
    * @param userSub the OIDC subject of the logged in user
-   * @return how far the run's sandbox is from being ready, never {@link SandboxReadiness#NONE},
-   *     and whether a replacement took the place of a sandbox the run lost
+   * @return how far the run's sandbox is from being ready, never {@link SandboxReadiness#NONE}, and
+   *     whether a replacement took the place of a sandbox the run lost
    * @throws ForbiddenException when the pool is full or the cloud lacks the capacity to build a
    *     sandbox
    */

@@ -354,8 +354,7 @@ public class TrainingInstanceService {
    *     requested, runs are ordered by start time
    * @return {@link TrainingRun}s of specific {@link TrainingInstance}
    */
-  public Page<TrainingRun> findTrainingRunsByTrainingInstance(
-      Long instanceId, Pageable pageable) {
+  public Page<TrainingRun> findTrainingRunsByTrainingInstance(Long instanceId, Pageable pageable) {
     // check if instance exists
     this.findById(instanceId);
     Pageable sortedPageable =

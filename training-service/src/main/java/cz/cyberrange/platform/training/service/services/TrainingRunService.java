@@ -469,8 +469,8 @@ public class TrainingRunService {
   }
 
   /**
-   * Finds the latest finished training run of the given training instance access token
-   * whose participant carries the given cross-service user reference id.
+   * Finds the latest finished training run of the given training instance access token whose
+   * participant carries the given cross-service user reference id.
    *
    * @param accessToken the training instance access token
    * @param participantRefId the cross-service user reference id of the participant
@@ -680,16 +680,15 @@ public class TrainingRunService {
   }
 
   /**
-   * Resumes a training run that is not finished, its training instance not yet
-   * ended, and, unless the instance is local, with a sandbox pool allocated and a sandbox already
-   * assigned to the run.
+   * Resumes a training run that is not finished, its training instance not yet ended, and, unless
+   * the instance is local, with a sandbox pool allocated and a sandbox already assigned to the run.
    *
    * @param trainingRunId the training run's primary key
    * @return the resumed {@link TrainingRun}
    * @throws EntityNotFoundException when no training run carries that id
    * @throws EntityConflictException when the run is finished, its training instance has already
-   *     ended, its training instance has no sandbox pool allocated, or the run itself has
-   *     no sandbox assigned
+   *     ended, its training instance has no sandbox pool allocated, or the run itself has no
+   *     sandbox assigned
    */
   public TrainingRun resumeTrainingRun(Long trainingRunId) {
     TrainingRun trainingRun = findByIdWithLevel(trainingRunId);
@@ -709,9 +708,9 @@ public class TrainingRunService {
   }
 
   /**
-   * Checks that a training run may be resumed, whether or not it has a sandbox: it is not
-   * finished, its training instance has not ended yet, and, unless the instance is
-   * local, a sandbox pool is allocated to the instance.
+   * Checks that a training run may be resumed, whether or not it has a sandbox: it is not finished,
+   * its training instance has not ended yet, and, unless the instance is local, a sandbox pool is
+   * allocated to the instance.
    *
    * @param trainingRun the training run, with its training instance
    * @throws EntityConflictException when the run is finished, its training instance has already

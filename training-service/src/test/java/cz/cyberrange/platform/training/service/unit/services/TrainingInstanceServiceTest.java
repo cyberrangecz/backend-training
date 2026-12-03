@@ -405,8 +405,7 @@ public class TrainingInstanceServiceTest {
     assertThrows(
         EntityNotFoundException.class,
         () ->
-            trainingInstanceService.findTrainingRunsByTrainingInstance(
-                10L, PageRequest.of(0, 2)));
+            trainingInstanceService.findTrainingRunsByTrainingInstance(10L, PageRequest.of(0, 2)));
   }
 
   @AfterEach

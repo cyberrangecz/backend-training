@@ -15,7 +15,6 @@ import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.startsWith;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -501,7 +500,8 @@ class TrainingRunsIT extends AbstractIntegrationTest {
   }
 
   @Test
-  @DisplayName("Deleting a finished run without a sandbox purges the commands of its previous sandbox")
+  @DisplayName(
+      "Deleting a finished run without a sandbox purges the commands of its previous sandbox")
   void deleteTrainingRun_finishedRunWithoutSandbox_purgesCommandsOfPreviousSandbox()
       throws Exception {
     TrainingRun run = seeder.run(instance, trainee, trainingLevel, TRState.FINISHED, null, true);
@@ -782,7 +782,8 @@ class TrainingRunsIT extends AbstractIntegrationTest {
   }
 
   @Test
-  @DisplayName("Accessing an instance whose run the caller finished names that run and allocates no sandbox")
+  @DisplayName(
+      "Accessing an instance whose run the caller finished names that run and allocates no sandbox")
   void accessTrainingRun_finishedRun_returnsCompletedRunWithoutCreatingRun() throws Exception {
     TrainingRun finishedRun =
         seeder.run(instance, trainee, infoLevel, TRState.FINISHED, SANDBOX_ID, true);
@@ -913,7 +914,8 @@ class TrainingRunsIT extends AbstractIntegrationTest {
   }
 
   @Test
-  @DisplayName("Accessing an instance whose run lost its sandbox in the sandbox service reports it missing")
+  @DisplayName(
+      "Accessing an instance whose run lost its sandbox in the sandbox service reports it missing")
   void accessTrainingRun_runWhoseSandboxIsGone_reportsMissingSandbox() throws Exception {
     TrainingRun run = runAt(trainingLevel, false);
     seeder.updateRun(run.getId(), "sandbox_instance_allocation_id = 7");
@@ -925,7 +927,8 @@ class TrainingRunsIT extends AbstractIntegrationTest {
   }
 
   @Test
-  @DisplayName("Accessing an instance whose run holds a sandbox the caller may not read reports it ready")
+  @DisplayName(
+      "Accessing an instance whose run holds a sandbox the caller may not read reports it ready")
   void accessTrainingRun_runWithOrganizerAllocatedSandbox_reportsReadySandbox() throws Exception {
     TrainingRun run = runAt(trainingLevel, false);
     seeder.updateRun(run.getId(), "sandbox_instance_allocation_id = 7");
@@ -1074,8 +1077,7 @@ class TrainingRunsIT extends AbstractIntegrationTest {
 
   @Test
   @DisplayName("Accessing an instance that ended moments ago starts no run and takes no sandbox")
-  void accessTrainingRun_noRunInGracePeriod_returnsConflictWithoutRunOrSandbox()
-      throws Exception {
+  void accessTrainingRun_noRunInGracePeriod_returnsConflictWithoutRunOrSandbox() throws Exception {
     TrainingInstance gracePeriodInstance = instanceEndedMinutesAgo("grace-token", 1);
     stubSandboxAvailable(SANDBOX_ID, "grace-token");
 
@@ -1092,13 +1094,15 @@ class TrainingRunsIT extends AbstractIntegrationTest {
 
     assertThat(count("training_run", "training_instance_id = ?", gracePeriodInstance.getId()))
         .isZero();
-    assertThat(count("training_run_acquisition_lock", "participant_ref_id = ?", TRAINEE_USER_REF_ID))
+    assertThat(
+            count("training_run_acquisition_lock", "participant_ref_id = ?", TRAINEE_USER_REF_ID))
         .isZero();
     externalServices.verify(0, getRequestedFor(urlPathEqualTo(GET_AND_LOCK_PATH)));
   }
 
   @Test
-  @DisplayName("Accessing an instance that ended moments ago still shows the results of a finished run")
+  @DisplayName(
+      "Accessing an instance that ended moments ago still shows the results of a finished run")
   void accessTrainingRun_finishedRunInGracePeriod_returnsCompletedRun() throws Exception {
     TrainingInstance gracePeriodInstance = instanceEndedMinutesAgo("grace-token", 1);
     TrainingRun finishedRun =
@@ -1112,7 +1116,8 @@ class TrainingRunsIT extends AbstractIntegrationTest {
   }
 
   @Test
-  @DisplayName("Accessing an instance resumes the running run although the caller also finished one")
+  @DisplayName(
+      "Accessing an instance resumes the running run although the caller also finished one")
   void accessTrainingRun_runningAndFinishedRun_resumesRunningRun() throws Exception {
     seeder.run(instance, trainee, infoLevel, TRState.FINISHED, OTHER_SANDBOX_ID, true);
     TrainingRun runningRun = runAt(trainingLevel, false);
@@ -1183,7 +1188,8 @@ class TrainingRunsIT extends AbstractIntegrationTest {
   }
 
   @Test
-  @DisplayName("Accessing an instance that ended long ago is not found although the caller finished a run")
+  @DisplayName(
+      "Accessing an instance that ended long ago is not found although the caller finished a run")
   void accessTrainingRun_endedInstanceWithFinishedRun_returnsNotFound() throws Exception {
     TrainingInstance endedInstance =
         seeder.instance(

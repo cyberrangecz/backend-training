@@ -486,8 +486,7 @@ public class TrainingInstanceFacade {
   public PageResultResource<TrainingRunDTO> findTrainingRunsByTrainingInstance(
       Long trainingInstanceId, Pageable pageable) {
     Page<TrainingRun> trainingRuns =
-        trainingInstanceService.findTrainingRunsByTrainingInstance(
-            trainingInstanceId, pageable);
+        trainingInstanceService.findTrainingRunsByTrainingInstance(trainingInstanceId, pageable);
     Set<Long> runIdsWithWorkingEventLogging =
         checkLogging(trainingRuns, trainingRunService::checkRunEventLogging);
     Set<Long> runIdsWithWorkingCommandLogging =

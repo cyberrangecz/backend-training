@@ -988,8 +988,7 @@ public class TrainingRunServiceTest {
 
   @Test
   public void findLatestCompletedTrainingRunOfUserWithoutCompletedRunIsEmpty() {
-    given(trainingRunRepository.findCompletedTrainingRunsOfUser("token", 3L))
-        .willReturn(List.of());
+    given(trainingRunRepository.findCompletedTrainingRunsOfUser("token", 3L)).willReturn(List.of());
 
     assertEquals(
         Optional.empty(), trainingRunService.findLatestCompletedTrainingRunOfUser("token", 3L));

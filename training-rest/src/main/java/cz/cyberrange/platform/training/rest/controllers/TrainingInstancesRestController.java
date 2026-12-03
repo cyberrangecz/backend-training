@@ -378,8 +378,7 @@ public class TrainingInstancesRestController {
   @SortableProperties(value = SortableList.TRAINING_RUN, defaultProperty = "startTime")
   @GetMapping(path = "/{instanceId}/training-runs", produces = MediaType.APPLICATION_JSON_VALUE)
   public ResponseEntity<PageResultResource<TrainingRunDTO>> findAllTrainingRunsByTrainingInstanceId(
-      @PathVariable("instanceId") Long instanceId,
-      @ParameterObject Pageable pageable) {
+      @PathVariable("instanceId") Long instanceId, @ParameterObject Pageable pageable) {
     PageResultResource<TrainingRunDTO> trainingRunResource =
         trainingInstanceFacade.findTrainingRunsByTrainingInstance(instanceId, pageable);
     return ResponseEntity.ok(trainingRunResource);

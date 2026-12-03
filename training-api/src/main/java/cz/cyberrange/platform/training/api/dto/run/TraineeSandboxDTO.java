@@ -40,7 +40,8 @@ public class TraineeSandboxDTO {
   private boolean allowRemove;
 
   @Schema(
-      description = "True while the sandbox is being built and has neither failed nor been removed.",
+      description =
+          "True while the sandbox is being built and has neither failed nor been removed.",
       example = "false")
   private boolean building;
 

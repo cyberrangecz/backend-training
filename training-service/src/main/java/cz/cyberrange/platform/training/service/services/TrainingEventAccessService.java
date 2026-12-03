@@ -126,8 +126,8 @@ public class TrainingEventAccessService {
    * @param instanceId training instance id
    * @param userRefId participant user ref id
    * @return the sandbox UUID of the participant's run, falling back to the previous sandbox
-   *     identifier when the active sandbox was released; {@code null} when no
-   *     matching run exists or no sandbox was ever assigned
+   *     identifier when the active sandbox was released; {@code null} when no matching run exists
+   *     or no sandbox was ever assigned
    */
   public String resolveTraineeSandboxId(Long instanceId, Long userRefId) {
     return trainingRunService.findAllByTrainingInstanceId(instanceId).stream()

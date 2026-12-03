@@ -416,8 +416,7 @@ public class CheatingDetectionExportService {
 
     for (var userId : userIds) {
       UserRefDTO user = userService.getUserRefDTOByUserRefId(userId);
-      csvData.append(
-          CsvLine.of(userId, user.getUserRefFullName(), user.getUserRefSub()));
+      csvData.append(CsvLine.of(userId, user.getUserRefFullName(), user.getUserRefSub()));
     }
     csvData.append("\n\nEVENTS\n\n");
     byte[] bytes = csvData.toString().getBytes();
@@ -478,8 +477,7 @@ public class CheatingDetectionExportService {
    */
   private void writeDetectedAt(AbstractDetectionEvent event, ZipOutputStream zos)
       throws IOException {
-    byte[] bytes =
-        CsvLine.of("detected at:", event.getDetectedAt().format(formatter)).getBytes();
+    byte[] bytes = CsvLine.of("detected at:", event.getDetectedAt().format(formatter)).getBytes();
     zos.write(bytes, 0, bytes.length);
   }
 
@@ -510,7 +508,8 @@ public class CheatingDetectionExportService {
       csvData.append("participant,time\n");
       for (var participant : participants) {
         csvData.append(
-            CsvLine.of(participant.getParticipantName(), participant.getOccurredAt().format(formatter)));
+            CsvLine.of(
+                participant.getParticipantName(), participant.getOccurredAt().format(formatter)));
       }
     }
     csvData.append("\n\n\n");
@@ -537,15 +536,17 @@ public class CheatingDetectionExportService {
     csvData.append("\nLOCATION SIMILARITY EVENT\n");
     csvData.append("level order,level title,hostname,IP\n");
     int order = trainingDefinitionService.findLevelById(event.getLevelId()).getOrder();
-    csvData.append(
-        CsvLine.of(order, event.getLevelTitle(), event.getDns(), event.getIpAddress()));
+    csvData.append(CsvLine.of(order, event.getLevelTitle(), event.getDns(), event.getIpAddress()));
 
     if (participants.size() > 1) {
       csvData.append("\nPARTICIPANTS\n");
       csvData.append("participant,time,IP\n");
       for (var participant : participants) {
         csvData.append(
-            CsvLine.of(participant.getParticipantName(), participant.getOccurredAt().format(formatter), participant.getIpAddress()));
+            CsvLine.of(
+                participant.getParticipantName(),
+                participant.getOccurredAt().format(formatter),
+                participant.getIpAddress()));
       }
     }
     csvData.append("\n\n\n");
@@ -573,15 +574,17 @@ public class CheatingDetectionExportService {
     csvData.append("\nMINIMAL SOLVE TIME EVENT\n");
     csvData.append("level order,level title,minimal solve time\n");
     int order = trainingDefinitionService.findLevelById(event.getLevelId()).getOrder();
-    csvData.append(
-        CsvLine.of(order, event.getLevelTitle(), event.getMinimalSolveTime()));
+    csvData.append(CsvLine.of(order, event.getLevelTitle(), event.getMinimalSolveTime()));
 
     if (participants.size() > 1) {
       csvData.append("\nPARTICIPANTS\n");
       csvData.append("participant,time,solved in (seconds)\n");
       for (var participant : participants) {
         csvData.append(
-            CsvLine.of(participant.getParticipantName(), participant.getOccurredAt().format(formatter), participant.getSolvedInTime()));
+            CsvLine.of(
+                participant.getParticipantName(),
+                participant.getOccurredAt().format(formatter),
+                participant.getSolvedInTime()));
       }
     }
     csvData.append("\n\n\n");
@@ -615,7 +618,8 @@ public class CheatingDetectionExportService {
       csvData.append("participant,time\n");
       for (var participant : participants) {
         csvData.append(
-            CsvLine.of(participant.getParticipantName(), participant.getOccurredAt().format(formatter)));
+            CsvLine.of(
+                participant.getParticipantName(), participant.getOccurredAt().format(formatter)));
       }
     }
     csvData.append("\n\n\n");
@@ -649,7 +653,8 @@ public class CheatingDetectionExportService {
       csvData.append("participant,time\n");
       for (var participant : participants) {
         csvData.append(
-            CsvLine.of(participant.getParticipantName(), participant.getOccurredAt().format(formatter)));
+            CsvLine.of(
+                participant.getParticipantName(), participant.getOccurredAt().format(formatter)));
       }
     }
     csvData.append("\n\n\n");
@@ -684,7 +689,8 @@ public class CheatingDetectionExportService {
       csvData.append("participant,time\n");
       for (var participant : participants) {
         csvData.append(
-            CsvLine.of(participant.getParticipantName(), participant.getOccurredAt().format(formatter)));
+            CsvLine.of(
+                participant.getParticipantName(), participant.getOccurredAt().format(formatter)));
       }
     }
     csvData.append("\nFORBIDDEN COMMANDS\n");
@@ -693,7 +699,11 @@ public class CheatingDetectionExportService {
         detectionEventService.findAllForbiddenCommandsOfDetectionEvent(event.getId());
     for (var command : commands) {
       csvData.append(
-          CsvLine.of(command.getCommand(), command.getType(), command.getHostname(), command.getOccurredAt().format(formatter)));
+          CsvLine.of(
+              command.getCommand(),
+              command.getType(),
+              command.getHostname(),
+              command.getOccurredAt().format(formatter)));
     }
     csvData.append("\n\n\n");
     byte[] bytes = csvData.toString().getBytes();

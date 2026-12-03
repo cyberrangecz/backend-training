@@ -390,8 +390,7 @@ public class TrainingRunsRestController {
         content = @Content(schema = @Schema(implementation = ApiEntityError.class))),
     @ApiResponse(
         responseCode = "409",
-        description =
-            "The run is finished, or its current level has not been answered yet.",
+        description = "The run is finished, or its current level has not been answered yet.",
         content = @Content(schema = @Schema(implementation = ApiEntityError.class)))
   })
   @GetMapping(path = "/{runId}/next-levels", produces = MediaType.APPLICATION_JSON_VALUE)
@@ -466,8 +465,7 @@ public class TrainingRunsRestController {
     @ApiResponse(
         responseCode = "409",
         description =
-            "The run is finished, or the hint belongs to another level than its"
-                + " current one.",
+            "The run is finished, or the hint belongs to another level than its" + " current one.",
         content = @Content(schema = @Schema(implementation = ApiEntityError.class)))
   })
   @GetMapping(path = "/{runId}/hints/{hintId}", produces = MediaType.APPLICATION_JSON_VALUE)
@@ -505,8 +503,7 @@ public class TrainingRunsRestController {
         content = @Content(schema = @Schema(implementation = ApiEntityError.class))),
     @ApiResponse(
         responseCode = "409",
-        description =
-            "The run is finished, or its current level has already been answered.",
+        description = "The run is finished, or its current level has already been answered.",
         content = @Content(schema = @Schema(implementation = ApiEntityError.class)))
   })
   @PostMapping(path = "/{runId}/is-correct-answer", produces = MediaType.APPLICATION_JSON_VALUE)
@@ -541,8 +538,7 @@ public class TrainingRunsRestController {
         content = @Content(schema = @Schema(implementation = ApiEntityError.class))),
     @ApiResponse(
         responseCode = "409",
-        description =
-            "The run is finished, or its current level has already been answered.",
+        description = "The run is finished, or its current level has already been answered.",
         content = @Content(schema = @Schema(implementation = ApiEntityError.class)))
   })
   @PostMapping(path = "/{runId}/is-correct-passkey", produces = MediaType.APPLICATION_JSON_VALUE)
@@ -555,10 +551,10 @@ public class TrainingRunsRestController {
   }
 
   /**
-   * Re-enters an existing training run, refused once the run is finished, its training
-   * instance has ended, its pool assignment is missing, or its sandbox has been deleted on a
-   * non-local instance. When the current level is a training level, the response also carries any
-   * solution and hints the participant already took for it.
+   * Re-enters an existing training run, refused once the run is finished, its training instance has
+   * ended, its pool assignment is missing, or its sandbox has been deleted on a non-local instance.
+   * When the current level is a training level, the response also carries any solution and hints
+   * the participant already took for it.
    *
    * @param runId id of training run.
    * @return current level of training run.
@@ -587,8 +583,7 @@ public class TrainingRunsRestController {
         content = @Content(schema = @Schema(implementation = ApiEntityError.class))),
     @ApiResponse(
         responseCode = "409",
-        description =
-            "The run is finished, its instance has ended, or its sandbox is gone.",
+        description = "The run is finished, its instance has ended, or its sandbox is gone.",
         content = @Content(schema = @Schema(implementation = ApiEntityError.class)))
   })
   @GetMapping(path = "/{runId}/resumption", produces = MediaType.APPLICATION_JSON_VALUE)
@@ -658,8 +653,7 @@ public class TrainingRunsRestController {
         content = @Content(schema = @Schema(implementation = ApiEntityError.class))),
     @ApiResponse(
         responseCode = "409",
-        description =
-            "The run is finished, or its current level has already been answered.",
+        description = "The run is finished, or its current level has already been answered.",
         content = @Content(schema = @Schema(implementation = ApiEntityError.class)))
   })
   @PutMapping(

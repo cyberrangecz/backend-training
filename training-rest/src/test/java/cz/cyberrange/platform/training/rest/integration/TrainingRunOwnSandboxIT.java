@@ -50,7 +50,8 @@ class TrainingRunOwnSandboxIT extends AbstractIntegrationTest {
   private static final String SANDBOX = IntegrationTestInfrastructure.SANDBOX_SERVICE_PATH;
   private static final String UNITS_PATH = SANDBOX + "/sandbox-allocation-units/";
   private static final String BY_CREATOR_PATH = UNITS_PATH + "by-creator";
-  private static final String ALLOCATION_PATH = SANDBOX + "/pools/" + POOL_ID + "/sandbox-allocation-units";
+  private static final String ALLOCATION_PATH =
+      SANDBOX + "/pools/" + POOL_ID + "/sandbox-allocation-units";
   private static final String ACCESS_TOKEN = "own-1234";
   private static final String SANDBOX_ID = "11111111-1111-4111-8111-111111111111";
   private static final String NEW_SANDBOX_ID = "33333333-3333-4333-8333-333333333333";
@@ -108,19 +109,17 @@ class TrainingRunOwnSandboxIT extends AbstractIntegrationTest {
   }
 
   @Test
-  @DisplayName("Entering with the token of a finished run asks again for the removal of its sandbox")
+  @DisplayName(
+      "Entering with the token of a finished run asks again for the removal of its sandbox")
   void accessTrainingRun_finishedRunWithLockedSandbox_retriesRemovalAndReturnsCompletedRun()
       throws Exception {
     finishedRun(FINISHED_UNIT_ID);
     stubCleanup(FINISHED_UNIT_ID, 201);
 
-    enter()
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.run_completed").value(true));
+    enter().andExpect(status().isOk()).andExpect(jsonPath("$.run_completed").value(true));
 
     externalServices.verify(
-        1,
-        postRequestedFor(urlPathEqualTo(UNITS_PATH + FINISHED_UNIT_ID + "/cleanup-request")));
+        1, postRequestedFor(urlPathEqualTo(UNITS_PATH + FINISHED_UNIT_ID + "/cleanup-request")));
     externalServices.verify(0, postRequestedFor(urlPathEqualTo(ALLOCATION_PATH)));
   }
 
@@ -134,7 +133,8 @@ class TrainingRunOwnSandboxIT extends AbstractIntegrationTest {
   }
 
   @Test
-  @DisplayName("Entering shortly after the instance ended still shows the results of a finished run")
+  @DisplayName(
+      "Entering shortly after the instance ended still shows the results of a finished run")
   void accessTrainingRun_finishedRunInGracePeriod_returnsCompletedRun() throws Exception {
     TrainingInstance endedInstance =
         ownSandboxInstance("ended-own", minutesFromNow(-120), minutesFromNow(-1));
@@ -183,8 +183,7 @@ class TrainingRunOwnSandboxIT extends AbstractIntegrationTest {
 
   @Test
   @DisplayName("Entering without a run allocates a sandbox and keeps the caller on the overview")
-  void accessTrainingRun_noRunAndNoSandbox_allocatesSandboxAndReportsPreparing()
-      throws Exception {
+  void accessTrainingRun_noRunAndNoSandbox_allocatesSandboxAndReportsPreparing() throws Exception {
     stubOwnUnits();
     stubAllocation(unit(NEW_UNIT_ID, POOL_ID, null, List.of("RUNNING", "IN_QUEUE", "IN_QUEUE")));
 
@@ -212,7 +211,8 @@ class TrainingRunOwnSandboxIT extends AbstractIntegrationTest {
                 aResponse()
                     .withStatus(400)
                     .withHeader("Content-Type", MediaType.APPLICATION_JSON_VALUE)
-                    .withBody("{\"detail\":\"Current pool size is 3/3, cannot build 1 more sandboxes\"}")));
+                    .withBody(
+                        "{\"detail\":\"Current pool size is 3/3, cannot build 1 more sandboxes\"}")));
 
     enter()
         .andExpect(status().isForbidden())
@@ -220,10 +220,12 @@ class TrainingRunOwnSandboxIT extends AbstractIntegrationTest {
             jsonPath("$.message")
                 .value(org.hamcrest.Matchers.containsString("There is no available sandbox")))
         .andExpect(
-            jsonPath("$.message").value(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("11"))));
+            jsonPath("$.message")
+                .value(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("11"))));
 
     assertThat(count("training_run", "user_ref_id = ?", trainee.getId())).isZero();
-    assertThat(count("training_run_acquisition_lock", "participant_ref_id = ?", TRAINEE_USER_REF_ID))
+    assertThat(
+            count("training_run_acquisition_lock", "participant_ref_id = ?", TRAINEE_USER_REF_ID))
         .isZero();
   }
 
@@ -231,7 +233,8 @@ class TrainingRunOwnSandboxIT extends AbstractIntegrationTest {
   @DisplayName("Entering a running run whose sandbox is ready returns its level and ready state")
   void accessTrainingRun_runWithReadySandbox_entersLevel() throws Exception {
     TrainingRun run = runningRun(FINISHED_UNIT_ID, SANDBOX_ID);
-    stubUnit(unit(FINISHED_UNIT_ID, POOL_ID, SANDBOX_ID, List.of("FINISHED", "FINISHED", "FINISHED")));
+    stubUnit(
+        unit(FINISHED_UNIT_ID, POOL_ID, SANDBOX_ID, List.of("FINISHED", "FINISHED", "FINISHED")));
 
     enter()
         .andExpect(status().isOk())
@@ -246,7 +249,8 @@ class TrainingRunOwnSandboxIT extends AbstractIntegrationTest {
   void accessTrainingRun_runWhoseSandboxIsGone_reportsReplacedSandbox() throws Exception {
     TrainingRun run = runningRun(FINISHED_UNIT_ID, SANDBOX_ID);
     externalServices.stubFor(
-        WireMock.get(urlPathEqualTo(UNITS_PATH + FINISHED_UNIT_ID)).willReturn(aResponse().withStatus(404)));
+        WireMock.get(urlPathEqualTo(UNITS_PATH + FINISHED_UNIT_ID))
+            .willReturn(aResponse().withStatus(404)));
     stubOwnUnits();
     stubAllocation(unit(NEW_UNIT_ID, POOL_ID, null, List.of("RUNNING", "IN_QUEUE", "IN_QUEUE")));
 
@@ -272,16 +276,15 @@ class TrainingRunOwnSandboxIT extends AbstractIntegrationTest {
   private ResultActions enter(String accessToken) throws Exception {
     stubLoggedInUser(TRAINEE_USER_REF_ID);
     return mockMvc.perform(
-        post("/training-runs")
-            .param("accessToken", accessToken)
-            .with(callerWithRoles(TRAINEE)));
+        post("/training-runs").param("accessToken", accessToken).with(callerWithRoles(TRAINEE)));
   }
 
   private TrainingInstance ownSandboxInstance(
       String accessToken, java.time.LocalDateTime start, java.time.LocalDateTime end) {
     TrainingInstance created =
         seeder.instance(definition, accessToken, POOL_ID, false, start, end, organizer);
-    jdbcTemplate.update("UPDATE training_instance SET managed = FALSE WHERE id = ?", created.getId());
+    jdbcTemplate.update(
+        "UPDATE training_instance SET managed = FALSE WHERE id = ?", created.getId());
     return created;
   }
 
@@ -298,7 +301,8 @@ class TrainingRunOwnSandboxIT extends AbstractIntegrationTest {
   }
 
   private TrainingRun runningRun(int allocationUnitId, String sandboxId) {
-    TrainingRun run = seeder.run(instance, trainee, trainingLevel, TRState.RUNNING, sandboxId, false);
+    TrainingRun run =
+        seeder.run(instance, trainee, trainingLevel, TRState.RUNNING, sandboxId, false);
     seeder.updateRun(run.getId(), "sandbox_instance_allocation_id = " + allocationUnitId);
     return run;
   }

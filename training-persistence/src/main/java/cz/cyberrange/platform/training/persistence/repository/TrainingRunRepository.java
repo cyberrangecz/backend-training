@@ -209,8 +209,8 @@ public interface TrainingRunRepository
       @Param("accessToken") String accessToken, @Param("userRefId") Long userRefId);
 
   /**
-   * Finds the finished training runs of the given user for the instance with the given
-   * access token, newest first. Matches on the cross-service user reference id of the participant.
+   * Finds the finished training runs of the given user for the instance with the given access
+   * token, newest first. Matches on the cross-service user reference id of the participant.
    *
    * @param accessToken the access token
    * @param userRefId the cross-service user reference id of the participant

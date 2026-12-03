@@ -35,7 +35,9 @@ public class SandboxApiService {
   private static final String NO_AVAILABLE_SANDBOX_MESSAGE =
       "There is no available sandbox, wait a minute and try again or ask organizer to allocate more sandboxes.";
 
-  /** Lower-case phrase the sandbox service puts in a refusal for a full pool or a lack of capacity */
+  /**
+   * Lower-case phrase the sandbox service puts in a refusal for a full pool or a lack of capacity
+   */
   private static final String CAPACITY_REFUSAL_MARKER = "cannot build";
 
   private WebClient sandboxServiceWebClient;

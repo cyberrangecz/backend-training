@@ -283,7 +283,8 @@ public class ExportImportRestController {
       HttpServletRequest request,
       @Parameter(description = KEEP_UNRESOLVED_ATTACHMENTS_DESCRIPTION)
           @RequestParam(name = "keepUnresolvedAttachments", defaultValue = "false")
-          boolean keepUnresolvedAttachments) throws IOException {
+          boolean keepUnresolvedAttachments)
+      throws IOException {
     return ResponseEntity.ok(
         exportImportFacade.dbImportArchive(
             archiveRequestBodyReader.read(request), keepUnresolvedAttachments));
