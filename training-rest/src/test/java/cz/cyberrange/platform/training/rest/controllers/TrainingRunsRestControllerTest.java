@@ -20,6 +20,7 @@ import cz.cyberrange.platform.training.api.dto.run.TrainingRunByIdDTO;
 import cz.cyberrange.platform.training.api.dto.run.TrainingRunDTO;
 import cz.cyberrange.platform.training.api.dto.traininglevel.TrainingLevelDTO;
 import cz.cyberrange.platform.training.api.dto.traininglevel.ValidateAnswerDTO;
+import cz.cyberrange.platform.training.api.enums.SandboxAccessState;
 import cz.cyberrange.platform.training.api.enums.TRState;
 import cz.cyberrange.platform.training.api.exceptions.BadRequestException;
 import cz.cyberrange.platform.training.api.exceptions.EntityConflictException;
@@ -212,6 +213,21 @@ public class TrainingRunsRestControllerTest {
     Assertions.assertEquals(
         ObjectConverter.convertObjectToJsonBytes(accessTrainingRunDTO),
         result.getContentAsString());
+  }
+
+  @Test
+  public void accessTrainingRun_serialisesCompletionAndSandboxStateInSnakeCase() throws Exception {
+    accessTrainingRunDTO.setRunCompleted(true);
+    accessTrainingRunDTO.setSandboxState(SandboxAccessState.BLOCKED);
+    accessTrainingRunDTO.setBlockingSandbox(new TraineeSandboxDTO());
+    given(trainingRunFacade.accessTrainingRun("accessToken")).willReturn(accessTrainingRunDTO);
+
+    mockMvc
+        .perform(post("/training-runs").param("accessToken", "accessToken"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.run_completed").value(true))
+        .andExpect(jsonPath("$.sandbox_state").value("BLOCKED"))
+        .andExpect(jsonPath("$.blocking_sandbox").exists());
   }
 
   @Test

@@ -89,20 +89,6 @@ class RunWindowTest {
   }
 
   @Test
-  @DisplayName("an archived run counts as finished even though its instance has not ended")
-  void archivedRunCountsAsFinished() {
-    TrainingRun run = run(START, START.plusSeconds(2), TRState.ARCHIVED);
-    TrainingInstance instance = instance(START.plusHours(10));
-    long nowMillis = toEpochMillis(START.plusSeconds(4));
-
-    RunWindow window = RunWindow.resolve(run, instance, nowMillis);
-
-    assertTrue(window.isFinished());
-    assertEquals(toEpochMillis(START.plusSeconds(2)), window.getEndMillis());
-    assertEquals(2L, window.getDurationSeconds());
-  }
-
-  @Test
   @DisplayName("an ended instance ends every run still running under it, at the instance end")
   void endedInstanceEndsRunningRunAtInstanceEnd() {
     LocalDateTime instanceEnd = START.plusSeconds(10);

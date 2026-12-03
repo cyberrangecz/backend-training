@@ -5,15 +5,16 @@ import static com.github.tomakehurst.wiremock.client.WireMock.deleteRequestedFor
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
+import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.matchesPattern;
+import static org.hamcrest.Matchers.startsWith;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -21,9 +22,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.github.tomakehurst.wiremock.client.WireMock;
+import com.github.tomakehurst.wiremock.matching.RequestPatternBuilder;
 import cz.cyberrange.platform.training.persistence.model.AbstractLevel;
 import cz.cyberrange.platform.training.persistence.model.AccessLevel;
 import cz.cyberrange.platform.training.persistence.model.AssessmentLevel;
+import cz.cyberrange.platform.training.persistence.model.Hint;
 import cz.cyberrange.platform.training.persistence.model.InfoLevel;
 import cz.cyberrange.platform.training.persistence.model.TrainingDefinition;
 import cz.cyberrange.platform.training.persistence.model.TrainingInstance;
@@ -72,6 +75,8 @@ class TrainingRunsIT extends AbstractIntegrationTest {
           + "/pools/"
           + POOL_ID
           + "/sandboxes/get-and-lock";
+  private static final String ALLOCATION_UNIT_PATH =
+      IntegrationTestInfrastructure.SANDBOX_SERVICE_PATH + "/sandbox-allocation-units/";
   private static final String ACCESS_TOKEN = "pwn-1234";
   private static final String SANDBOX_ID = "11111111-1111-4111-8111-111111111111";
   private static final String OTHER_SANDBOX_ID = "22222222-2222-4222-8222-222222222222";
@@ -235,6 +240,18 @@ class TrainingRunsIT extends AbstractIntegrationTest {
     result.andExpect(jsonPath("$.entity_error_detail.reason").isNotEmpty());
   }
 
+  private static void expectEntityError(
+      ResultActions result,
+      int status,
+      String statusName,
+      String path,
+      String entity,
+      String reasonPrefix)
+      throws Exception {
+    expectEntityError(result, status, statusName, path, entity);
+    result.andExpect(jsonPath("$.entity_error_detail.reason").value(startsWith(reasonPrefix)));
+  }
+
   private static String contextPath(String path) {
     return path;
   }
@@ -255,7 +272,6 @@ class TrainingRunsIT extends AbstractIntegrationTest {
         Arguments.of(HttpMethod.PUT, "/training-runs/1"),
         Arguments.of(HttpMethod.PUT, "/training-runs/1/assessment-evaluations"),
         Arguments.of(HttpMethod.GET, "/training-runs/1/participant"),
-        Arguments.of(HttpMethod.PATCH, "/training-runs/1/archive"),
         Arguments.of(HttpMethod.GET, "/training-runs/1/answers"),
         Arguments.of(HttpMethod.GET, "/training-runs/1/levels/1"),
         Arguments.of(HttpMethod.GET, "/training-runs/by-ids?ids=1"),
@@ -484,10 +500,11 @@ class TrainingRunsIT extends AbstractIntegrationTest {
   }
 
   @Test
-  @DisplayName("Deleting an archived run purges the commands of its previous sandbox")
-  void deleteTrainingRun_archivedRunWithoutSandbox_purgesCommandsOfPreviousSandbox()
+  @DisplayName(
+      "Deleting a finished run without a sandbox purges the commands of its previous sandbox")
+  void deleteTrainingRun_finishedRunWithoutSandbox_purgesCommandsOfPreviousSandbox()
       throws Exception {
-    TrainingRun run = seeder.run(instance, trainee, trainingLevel, TRState.ARCHIVED, null, true);
+    TrainingRun run = seeder.run(instance, trainee, trainingLevel, TRState.FINISHED, null, true);
     seeder.updateRun(run.getId(), "previous_sandbox_instance_ref_id = '" + OTHER_SANDBOX_ID + "'");
 
     call(ADMINISTRATOR_USER_REF_ID, ADMINISTRATOR, delete(path(run.getId(), "")))
@@ -495,6 +512,98 @@ class TrainingRunsIT extends AbstractIntegrationTest {
 
     externalServices.verify(
         deleteRequestedFor(urlPathMatching(".*sandbox(=|%3D)" + OTHER_SANDBOX_ID)));
+  }
+
+  @Test
+  @DisplayName("Deleting a run asks the sandbox service to remove its sandbox")
+  void deleteTrainingRun_runWithAllocatedSandbox_requestsForcedCleanupOfItsSandbox()
+      throws Exception {
+    TrainingRun run =
+        seeder.run(instance, trainee, trainingLevel, TRState.FINISHED, SANDBOX_ID, true);
+    seeder.updateRun(run.getId(), "sandbox_instance_allocation_id = 7");
+    externalServices.stubFor(
+        WireMock.post(urlPathEqualTo(ALLOCATION_UNIT_PATH + "7/cleanup-request"))
+            .willReturn(aResponse().withStatus(201)));
+
+    call(ADMINISTRATOR_USER_REF_ID, ADMINISTRATOR, delete(path(run.getId(), "")))
+        .andExpect(status().isOk());
+
+    awaitRequest(
+        postRequestedFor(urlPathEqualTo(ALLOCATION_UNIT_PATH + "7/cleanup-request"))
+            .withQueryParam("force", equalTo("true")));
+    assertThat(count("training_run", "id = ?", run.getId())).isZero();
+  }
+
+  @Test
+  @DisplayName("Deleting a run keeps its sandbox while another run holds it")
+  void deleteTrainingRun_sandboxHeldByAnotherRun_requestsCleanupOnlyWithTheLastRun()
+      throws Exception {
+    TrainingRun finishedRun =
+        seeder.run(instance, trainee, trainingLevel, TRState.FINISHED, SANDBOX_ID, true);
+    TrainingRun runningRun =
+        seeder.run(instance, trainee, trainingLevel, TRState.RUNNING, SANDBOX_ID, false);
+    seeder.updateRun(finishedRun.getId(), "sandbox_instance_allocation_id = 7");
+    seeder.updateRun(runningRun.getId(), "sandbox_instance_allocation_id = 7");
+    externalServices.stubFor(
+        WireMock.post(urlPathEqualTo(ALLOCATION_UNIT_PATH + "7/cleanup-request"))
+            .willReturn(aResponse().withStatus(201)));
+
+    call(ADMINISTRATOR_USER_REF_ID, ADMINISTRATOR, delete(path(finishedRun.getId(), "")))
+        .andExpect(status().isOk());
+    call(
+            ADMINISTRATOR_USER_REF_ID,
+            ADMINISTRATOR,
+            delete(path(runningRun.getId(), "")).param("forceDelete", "true"))
+        .andExpect(status().isOk());
+
+    awaitRequest(postRequestedFor(urlPathEqualTo(ALLOCATION_UNIT_PATH + "7/cleanup-request")));
+  }
+
+  @Test
+  @DisplayName("Deleting every run that holds one sandbox at once removes that sandbox once")
+  void deleteTrainingRuns_allRunsHoldingOneSandbox_requestsItsCleanupOnce() throws Exception {
+    TrainingRun firstRun =
+        seeder.run(instance, trainee, trainingLevel, TRState.FINISHED, SANDBOX_ID, true);
+    TrainingRun secondRun =
+        seeder.run(instance, otherTrainee, trainingLevel, TRState.FINISHED, SANDBOX_ID, true);
+    seeder.updateRun(firstRun.getId(), "sandbox_instance_allocation_id = 7");
+    seeder.updateRun(secondRun.getId(), "sandbox_instance_allocation_id = 7");
+    externalServices.stubFor(
+        WireMock.post(urlPathEqualTo(ALLOCATION_UNIT_PATH + "7/cleanup-request"))
+            .willReturn(aResponse().withStatus(201)));
+
+    call(
+            ADMINISTRATOR_USER_REF_ID,
+            ADMINISTRATOR,
+            delete("/training-runs")
+                .param("trainingRunIds", firstRun.getId().toString(), secondRun.getId().toString()))
+        .andExpect(status().isOk());
+
+    awaitRequest(postRequestedFor(urlPathEqualTo(ALLOCATION_UNIT_PATH + "7/cleanup-request")));
+  }
+
+  @Test
+  @DisplayName("Deleting a run succeeds although the sandbox service refuses to remove its sandbox")
+  void deleteTrainingRun_sandboxCleanupRefused_stillDeletesRun() throws Exception {
+    TrainingRun run =
+        seeder.run(instance, trainee, trainingLevel, TRState.RUNNING, SANDBOX_ID, false);
+    seeder.updateRun(run.getId(), "sandbox_instance_allocation_id = 7");
+    externalServices.stubFor(
+        WireMock.post(urlPathEqualTo(ALLOCATION_UNIT_PATH + "7/cleanup-request"))
+            .willReturn(
+                aResponse()
+                    .withStatus(400)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody("{\"detail\":\"Cleanup while the first stage is running\"}")));
+
+    call(
+            ADMINISTRATOR_USER_REF_ID,
+            ADMINISTRATOR,
+            delete(path(run.getId(), "")).param("forceDelete", "true"))
+        .andExpect(status().isOk());
+
+    awaitRequest(postRequestedFor(urlPathEqualTo(ALLOCATION_UNIT_PATH + "7/cleanup-request")));
+    assertThat(count("training_run", "id = ?", run.getId())).isZero();
   }
 
   @Test
@@ -655,12 +764,41 @@ class TrainingRunsIT extends AbstractIntegrationTest {
         "/training-runs/abc");
   }
 
+  /** Waits for a request that the service sends in the background after answering */
+  private void awaitRequest(RequestPatternBuilder pattern) throws InterruptedException {
+    long deadline = System.currentTimeMillis() + 5000;
+    while (externalServices.findAll(pattern).isEmpty() && System.currentTimeMillis() < deadline) {
+      Thread.sleep(50);
+    }
+    externalServices.verify(1, pattern);
+  }
+
   private void stubSandboxAvailable(String sandboxId, String accessToken) {
     externalServices.stubFor(
         WireMock.get(urlPathEqualTo(GET_AND_LOCK_PATH))
             .withHeader("X-Training-Access-Token", equalTo(accessToken))
             .willReturn(
                 okJson("{\"id\":\"" + sandboxId + "\",\"lock_id\":3,\"allocation_unit_id\":7}")));
+  }
+
+  @Test
+  @DisplayName(
+      "Accessing an instance whose run the caller finished names that run and allocates no sandbox")
+  void accessTrainingRun_finishedRun_returnsCompletedRunWithoutCreatingRun() throws Exception {
+    TrainingRun finishedRun =
+        seeder.run(instance, trainee, infoLevel, TRState.FINISHED, SANDBOX_ID, true);
+
+    call(TRAINEE_USER_REF_ID, TRAINEE, post("/training-runs").param("accessToken", ACCESS_TOKEN))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.run_completed").value(true))
+        .andExpect(jsonPath("$.training_run_id").value(finishedRun.getId()))
+        .andExpect(jsonPath("$.instance_id").value(instance.getId()))
+        .andExpect(jsonPath("$.abstract_level_dto").doesNotExist());
+
+    assertThat(count("training_run", "training_instance_id = ?", instance.getId())).isEqualTo(1);
+    assertThat(count("training_run_acquisition_lock", "training_instance_id = ?", instance.getId()))
+        .isZero();
+    externalServices.verify(0, getRequestedFor(urlPathEqualTo(GET_AND_LOCK_PATH)));
   }
 
   @Test
@@ -729,6 +867,78 @@ class TrainingRunsIT extends AbstractIntegrationTest {
 
     assertThat(count("training_run", "training_instance_id = ?", instance.getId())).isEqualTo(1);
     externalServices.verify(0, getRequestedFor(urlPathMatching(".*/sandboxes/get-and-lock.*")));
+  }
+
+  @Test
+  @DisplayName("Accessing an instance again returns the solution and hints already taken")
+  void accessTrainingRun_existingRunWithTakenSolutionAndHint_returnsThemLikeResumption()
+      throws Exception {
+    TrainingRun run = runAt(trainingLevel, false);
+    call(TRAINEE_USER_REF_ID, TRAINEE, get(path(run.getId(), "/solutions")));
+    call(TRAINEE_USER_REF_ID, TRAINEE, get(path(run.getId(), "/hints/" + firstHintId())));
+
+    call(TRAINEE_USER_REF_ID, TRAINEE, post("/training-runs").param("accessToken", ACCESS_TOKEN))
+        .andExpect(status().isOk())
+        .andExpect(
+            jsonPath("$.taken_solution").value(TrainingRunScenarioSeeder.TRAINING_LEVEL_SOLUTION))
+        .andExpect(jsonPath("$.taken_hints", hasSize(1)))
+        .andExpect(jsonPath("$.taken_hints[0].id").value(firstHintId()));
+  }
+
+  @Test
+  @DisplayName("Accessing a local environment instance again resumes the caller's running run")
+  void accessTrainingRun_localInstanceWithRunningRun_resumesRun() throws Exception {
+    TrainingInstance localInstance = openInstance(definition, "local-token", null, true);
+    TrainingRun run =
+        seeder.run(localInstance, trainee, trainingLevel, TRState.RUNNING, null, false);
+    seeder.lock(TRAINEE_USER_REF_ID, localInstance.getId());
+
+    call(TRAINEE_USER_REF_ID, TRAINEE, post("/training-runs").param("accessToken", "local-token"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.training_run_id").value(run.getId()))
+        .andExpect(jsonPath("$.abstract_level_dto.id").value(trainingLevel.getId()))
+        .andExpect(jsonPath("$.sandbox_state").doesNotExist());
+
+    assertThat(count("training_run", "training_instance_id = ?", localInstance.getId()))
+        .isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("Accessing an instance starts a run whose response reports a ready sandbox")
+  void accessTrainingRun_newRun_reportsReadySandbox() throws Exception {
+    stubSandboxAvailable(SANDBOX_ID, ACCESS_TOKEN);
+
+    call(TRAINEE_USER_REF_ID, TRAINEE, post("/training-runs").param("accessToken", ACCESS_TOKEN))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.sandbox_state").value("READY"));
+  }
+
+  @Test
+  @DisplayName(
+      "Accessing an instance whose run lost its sandbox in the sandbox service reports it missing")
+  void accessTrainingRun_runWhoseSandboxIsGone_reportsMissingSandbox() throws Exception {
+    TrainingRun run = runAt(trainingLevel, false);
+    seeder.updateRun(run.getId(), "sandbox_instance_allocation_id = 7");
+
+    call(TRAINEE_USER_REF_ID, TRAINEE, post("/training-runs").param("accessToken", ACCESS_TOKEN))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.training_run_id").value(run.getId()))
+        .andExpect(jsonPath("$.sandbox_state").value("MISSING"));
+  }
+
+  @Test
+  @DisplayName(
+      "Accessing an instance whose run holds a sandbox the caller may not read reports it ready")
+  void accessTrainingRun_runWithOrganizerAllocatedSandbox_reportsReadySandbox() throws Exception {
+    TrainingRun run = runAt(trainingLevel, false);
+    seeder.updateRun(run.getId(), "sandbox_instance_allocation_id = 7");
+    externalServices.stubFor(
+        WireMock.get(urlPathEqualTo(ALLOCATION_UNIT_PATH + "7"))
+            .willReturn(aResponse().withStatus(403).withBody("{\"detail\":\"Forbidden\"}")));
+
+    call(TRAINEE_USER_REF_ID, TRAINEE, post("/training-runs").param("accessToken", ACCESS_TOKEN))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.sandbox_state").value("READY"));
   }
 
   @Test
@@ -802,7 +1012,8 @@ class TrainingRunsIT extends AbstractIntegrationTest {
         404,
         "NOT_FOUND",
         "/training-runs",
-        "TrainingInstance");
+        "TrainingInstance",
+        "The training instance has not started yet. It starts at ");
   }
 
   @Test
@@ -825,7 +1036,8 @@ class TrainingRunsIT extends AbstractIntegrationTest {
         404,
         "NOT_FOUND",
         "/training-runs",
-        "TrainingInstance");
+        "TrainingInstance",
+        "The training instance ended at ");
   }
 
   @Test
@@ -841,23 +1053,175 @@ class TrainingRunsIT extends AbstractIntegrationTest {
         409,
         "CONFLICT",
         "/training-runs",
-        "TrainingInstance");
+        "TrainingInstance",
+        "The training instance has no sandbox pool assigned.");
   }
 
   @Test
-  @DisplayName("Accessing an instance whose existing run cannot be resumed is a conflict")
-  void accessTrainingRun_existingRunNotResumable_returnsConflict() throws Exception {
-    seeder.run(instance, trainee, trainingLevel, TRState.ARCHIVED, SANDBOX_ID, false);
+  @DisplayName("Accessing an instance that ended moments ago with a running run is a conflict")
+  void accessTrainingRun_runningRunInGracePeriod_returnsConflict() throws Exception {
+    TrainingInstance gracePeriodInstance = instanceEndedMinutesAgo("grace-token", 1);
+    seeder.run(gracePeriodInstance, trainee, trainingLevel, TRState.RUNNING, SANDBOX_ID, false);
 
     expectEntityError(
         call(
             TRAINEE_USER_REF_ID,
             TRAINEE,
-            post("/training-runs").param("accessToken", ACCESS_TOKEN)),
+            post("/training-runs").param("accessToken", "grace-token")),
         409,
         "CONFLICT",
         "/training-runs",
-        "TrainingRun");
+        "TrainingRun",
+        "The training instance ended at ");
+  }
+
+  @Test
+  @DisplayName("Accessing an instance that ended moments ago starts no run and takes no sandbox")
+  void accessTrainingRun_noRunInGracePeriod_returnsConflictWithoutRunOrSandbox() throws Exception {
+    TrainingInstance gracePeriodInstance = instanceEndedMinutesAgo("grace-token", 1);
+    stubSandboxAvailable(SANDBOX_ID, "grace-token");
+
+    expectEntityError(
+        call(
+            TRAINEE_USER_REF_ID,
+            TRAINEE,
+            post("/training-runs").param("accessToken", "grace-token")),
+        409,
+        "CONFLICT",
+        "/training-runs",
+        "TrainingInstance",
+        "The training instance ended at ");
+
+    assertThat(count("training_run", "training_instance_id = ?", gracePeriodInstance.getId()))
+        .isZero();
+    assertThat(
+            count("training_run_acquisition_lock", "participant_ref_id = ?", TRAINEE_USER_REF_ID))
+        .isZero();
+    externalServices.verify(0, getRequestedFor(urlPathEqualTo(GET_AND_LOCK_PATH)));
+  }
+
+  @Test
+  @DisplayName(
+      "Accessing an instance that ended moments ago still shows the results of a finished run")
+  void accessTrainingRun_finishedRunInGracePeriod_returnsCompletedRun() throws Exception {
+    TrainingInstance gracePeriodInstance = instanceEndedMinutesAgo("grace-token", 1);
+    TrainingRun finishedRun =
+        seeder.run(gracePeriodInstance, trainee, infoLevel, TRState.FINISHED, SANDBOX_ID, true);
+
+    call(TRAINEE_USER_REF_ID, TRAINEE, post("/training-runs").param("accessToken", "grace-token"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.run_completed").value(true))
+        .andExpect(jsonPath("$.training_run_id").value(finishedRun.getId()))
+        .andExpect(jsonPath("$.sandbox_state").doesNotExist());
+  }
+
+  @Test
+  @DisplayName(
+      "Accessing an instance resumes the running run although the caller also finished one")
+  void accessTrainingRun_runningAndFinishedRun_resumesRunningRun() throws Exception {
+    seeder.run(instance, trainee, infoLevel, TRState.FINISHED, OTHER_SANDBOX_ID, true);
+    TrainingRun runningRun = runAt(trainingLevel, false);
+
+    call(TRAINEE_USER_REF_ID, TRAINEE, post("/training-runs").param("accessToken", ACCESS_TOKEN))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.run_completed").value(false))
+        .andExpect(jsonPath("$.training_run_id").value(runningRun.getId()))
+        .andExpect(jsonPath("$.abstract_level_dto.id").value(trainingLevel.getId()));
+  }
+
+  @Test
+  @DisplayName("Accessing an instance names the newest of several finished runs")
+  void accessTrainingRun_severalFinishedRuns_namesTheNewestOne() throws Exception {
+    seeder.run(instance, trainee, infoLevel, TRState.FINISHED, OTHER_SANDBOX_ID, true);
+    TrainingRun newestRun =
+        seeder.run(instance, trainee, infoLevel, TRState.FINISHED, SANDBOX_ID, true);
+
+    call(TRAINEE_USER_REF_ID, TRAINEE, post("/training-runs").param("accessToken", ACCESS_TOKEN))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.run_completed").value(true))
+        .andExpect(jsonPath("$.training_run_id").value(newestRun.getId()));
+  }
+
+  @Test
+  @DisplayName("Accessing an instance ignores the finished run of another trainee")
+  void accessTrainingRun_otherTraineeFinishedRun_startsOwnRun() throws Exception {
+    seeder.run(instance, otherTrainee, infoLevel, TRState.FINISHED, OTHER_SANDBOX_ID, true);
+    stubSandboxAvailable(SANDBOX_ID, ACCESS_TOKEN);
+
+    call(TRAINEE_USER_REF_ID, TRAINEE, post("/training-runs").param("accessToken", ACCESS_TOKEN))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.run_completed").value(false))
+        .andExpect(jsonPath("$.abstract_level_dto.id").value(infoLevel.getId()));
+
+    assertThat(count("training_run", "user_ref_id = ?", trainee.getId())).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("Accessing an instance ignores the finished run the caller has in another instance")
+  void accessTrainingRun_finishedRunOfOtherInstance_startsRunInThisInstance() throws Exception {
+    TrainingInstance otherInstance = openInstance(definition, "other-token", POOL_ID, false);
+    seeder.run(otherInstance, trainee, infoLevel, TRState.FINISHED, OTHER_SANDBOX_ID, true);
+    stubSandboxAvailable(SANDBOX_ID, ACCESS_TOKEN);
+
+    call(TRAINEE_USER_REF_ID, TRAINEE, post("/training-runs").param("accessToken", ACCESS_TOKEN))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.run_completed").value(false))
+        .andExpect(jsonPath("$.instance_id").value(instance.getId()));
+
+    assertThat(count("training_run", "training_instance_id = ?", instance.getId())).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("Accessing an instance as administrator who finished a run names that run")
+  void accessTrainingRun_administratorWithFinishedRun_returnsCompletedRun() throws Exception {
+    UserRef administratorRef = seeder.userRef(ADMINISTRATOR_USER_REF_ID);
+    TrainingRun finishedRun =
+        seeder.run(instance, administratorRef, infoLevel, TRState.FINISHED, SANDBOX_ID, true);
+
+    call(
+            ADMINISTRATOR_USER_REF_ID,
+            ADMINISTRATOR,
+            post("/training-runs").param("accessToken", ACCESS_TOKEN))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.run_completed").value(true))
+        .andExpect(jsonPath("$.training_run_id").value(finishedRun.getId()));
+  }
+
+  @Test
+  @DisplayName(
+      "Accessing an instance that ended long ago is not found although the caller finished a run")
+  void accessTrainingRun_endedInstanceWithFinishedRun_returnsNotFound() throws Exception {
+    TrainingInstance endedInstance =
+        seeder.instance(
+            definition,
+            "past-token",
+            POOL_ID,
+            false,
+            TrainingRunScenarioSeeder.now().minusHours(3),
+            TrainingRunScenarioSeeder.now().minusHours(2),
+            organizer);
+    seeder.run(endedInstance, trainee, infoLevel, TRState.FINISHED, SANDBOX_ID, true);
+
+    expectEntityError(
+        call(
+            TRAINEE_USER_REF_ID,
+            TRAINEE,
+            post("/training-runs").param("accessToken", "past-token")),
+        404,
+        "NOT_FOUND",
+        "/training-runs",
+        "TrainingInstance");
+  }
+
+  private TrainingInstance instanceEndedMinutesAgo(String accessToken, int minutes) {
+    return seeder.instance(
+        definition,
+        accessToken,
+        POOL_ID,
+        false,
+        TrainingRunScenarioSeeder.now().minusHours(2),
+        TrainingRunScenarioSeeder.now().minusMinutes(minutes),
+        organizer);
   }
 
   @Test
@@ -1249,6 +1613,93 @@ class TrainingRunsIT extends AbstractIntegrationTest {
     assertThat(
             count("hint_info", "training_run_id = ? AND hint_id = ?", run.getId(), firstHintId()))
         .isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("Taking the same hint again returns it without charging its penalty again")
+  void getHint_hintAlreadyTaken_returnsHintWithoutChargingAgain() throws Exception {
+    TrainingRun run = runAt(trainingLevel, false);
+
+    for (int take = 0; take < 2; take++) {
+      call(TRAINEE_USER_REF_ID, TRAINEE, get(path(run.getId(), "/hints/" + firstHintId())))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.id").value(firstHintId()))
+          .andExpect(jsonPath("$.content").value("hint content"));
+    }
+
+    assertThat(runColumn(run.getId(), "current_penalty", Integer.class))
+        .isEqualTo(TrainingRunScenarioSeeder.HINT_PENALTY);
+    assertThat(
+            count("hint_info", "training_run_id = ? AND hint_id = ?", run.getId(), firstHintId()))
+        .isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("Taking two different hints of a level charges both penalties")
+  void getHint_twoDifferentHints_chargesBoth() throws Exception {
+    TrainingRun run = runAt(trainingLevel, false);
+    long secondHintId =
+        transactionTemplate.execute(
+            transactionStatus -> {
+              Hint secondHint = new Hint();
+              secondHint.setTitle("second title");
+              secondHint.setContent("second content");
+              secondHint.setHintPenalty(2);
+              secondHint.setOrder(1);
+              secondHint.setTrainingLevel(
+                  entityManager.getReference(TrainingLevel.class, trainingLevel.getId()));
+              entityManager.persist(secondHint);
+              entityManager.flush();
+              return secondHint.getId();
+            });
+
+    call(TRAINEE_USER_REF_ID, TRAINEE, get(path(run.getId(), "/hints/" + firstHintId())))
+        .andExpect(status().isOk());
+    for (int take = 0; take < 2; take++) {
+      call(TRAINEE_USER_REF_ID, TRAINEE, get(path(run.getId(), "/hints/" + secondHintId)))
+          .andExpect(status().isOk());
+    }
+
+    assertThat(runColumn(run.getId(), "current_penalty", Integer.class))
+        .isEqualTo(TrainingRunScenarioSeeder.HINT_PENALTY + 2);
+    assertThat(count("hint_info", "training_run_id = ?", run.getId())).isEqualTo(2);
+  }
+
+  @Test
+  @DisplayName("Two simultaneous takes of the same hint charge its penalty once")
+  void getHint_sameHintTakenSimultaneously_chargesPenaltyOnce() throws Exception {
+    TrainingRun run = runAt(trainingLevel, false);
+    stubLoggedInUser(TRAINEE_USER_REF_ID);
+    java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+    java.util.concurrent.ExecutorService executor =
+        java.util.concurrent.Executors.newFixedThreadPool(2);
+    try {
+      java.util.List<java.util.concurrent.Future<Integer>> responses = new java.util.ArrayList<>();
+      for (int tab = 0; tab < 2; tab++) {
+        responses.add(
+            executor.submit(
+                () -> {
+                  start.await();
+                  return mockMvc
+                      .perform(
+                          get(path(run.getId(), "/hints/" + firstHintId()))
+                              .with(callerWithRoles(TRAINEE)))
+                      .andReturn()
+                      .getResponse()
+                      .getStatus();
+                }));
+      }
+      start.countDown();
+      for (java.util.concurrent.Future<Integer> response : responses) {
+        assertThat(response.get(20, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(200);
+      }
+    } finally {
+      executor.shutdownNow();
+    }
+
+    assertThat(runColumn(run.getId(), "current_penalty", Integer.class))
+        .isEqualTo(TrainingRunScenarioSeeder.HINT_PENALTY);
+    assertThat(count("hint_info", "training_run_id = ?", run.getId())).isEqualTo(1);
   }
 
   @Test
@@ -1661,20 +2112,6 @@ class TrainingRunsIT extends AbstractIntegrationTest {
   void resumeTrainingRun_finishedRun_returnsConflict() throws Exception {
     TrainingRun run =
         seeder.run(instance, trainee, trainingLevel, TRState.FINISHED, SANDBOX_ID, true);
-
-    expectEntityError(
-        call(TRAINEE_USER_REF_ID, TRAINEE, get(path(run.getId(), "/resumption"))),
-        409,
-        "CONFLICT",
-        path(run.getId(), "/resumption"),
-        "TrainingRun");
-  }
-
-  @Test
-  @DisplayName("Resuming an archived run is a conflict")
-  void resumeTrainingRun_archivedRun_returnsConflict() throws Exception {
-    TrainingRun run =
-        seeder.run(instance, trainee, trainingLevel, TRState.ARCHIVED, SANDBOX_ID, true);
 
     expectEntityError(
         call(TRAINEE_USER_REF_ID, TRAINEE, get(path(run.getId(), "/resumption"))),
@@ -2178,96 +2615,6 @@ class TrainingRunsIT extends AbstractIntegrationTest {
         403,
         "FORBIDDEN",
         path(run.getId(), "/participant"));
-  }
-
-  @Test
-  @DisplayName(
-      "Archiving a run as administrator archives it and moves its sandbox reference to the previous one")
-  void archiveTrainingRun_administrator_archivesRunAndMovesSandboxReference() throws Exception {
-    TrainingRun run = runAt(trainingLevel, false);
-    seeder.lock(TRAINEE_USER_REF_ID, instance.getId());
-
-    call(ADMINISTRATOR_USER_REF_ID, ADMINISTRATOR, patch(path(run.getId(), "/archive")))
-        .andExpect(status().isOk());
-
-    assertThat(runColumn(run.getId(), "state", String.class)).isEqualTo("ARCHIVED");
-    assertThat(runColumn(run.getId(), "sandbox_instance_ref_id", String.class)).isNull();
-    assertThat(runColumn(run.getId(), "previous_sandbox_instance_ref_id", String.class))
-        .isEqualTo(SANDBOX_ID);
-    assertThat(
-            count("training_run_acquisition_lock", "participant_ref_id = ?", TRAINEE_USER_REF_ID))
-        .isZero();
-  }
-
-  @Test
-  @DisplayName("Archiving a run as its organizer archives it")
-  void archiveTrainingRun_organizerOfRun_archivesRun() throws Exception {
-    TrainingRun run = runAt(trainingLevel, false);
-
-    call(ORGANIZER_USER_REF_ID, ORGANIZER, patch(path(run.getId(), "/archive")))
-        .andExpect(status().isOk());
-
-    assertThat(runColumn(run.getId(), "state", String.class)).isEqualTo("ARCHIVED");
-  }
-
-  @Test
-  @DisplayName("Archiving an archived run again keeps its previous sandbox reference")
-  void archiveTrainingRun_archivedRun_changesNothing() throws Exception {
-    TrainingRun run = seeder.run(instance, trainee, trainingLevel, TRState.ARCHIVED, null, true);
-    seeder.updateRun(run.getId(), "previous_sandbox_instance_ref_id = '" + SANDBOX_ID + "'");
-
-    call(ADMINISTRATOR_USER_REF_ID, ADMINISTRATOR, patch(path(run.getId(), "/archive")))
-        .andExpect(status().isOk());
-
-    assertThat(runColumn(run.getId(), "state", String.class)).isEqualTo("ARCHIVED");
-    assertThat(runColumn(run.getId(), "previous_sandbox_instance_ref_id", String.class))
-        .isEqualTo(SANDBOX_ID);
-  }
-
-  @Test
-  @DisplayName("Archiving a run is forbidden for an organizer of another instance")
-  void archiveTrainingRun_organizerOfOtherInstance_returnsForbidden() throws Exception {
-    TrainingRun run = runAt(trainingLevel, false);
-
-    expectError(
-        call(OTHER_ORGANIZER_USER_REF_ID, ORGANIZER, patch(path(run.getId(), "/archive"))),
-        403,
-        "FORBIDDEN",
-        path(run.getId(), "/archive"));
-    assertThat(runColumn(run.getId(), "state", String.class)).isEqualTo("RUNNING");
-  }
-
-  @Test
-  @DisplayName("Archiving a run is forbidden for its own participant")
-  void archiveTrainingRun_participantTrainee_returnsForbidden() throws Exception {
-    TrainingRun run = runAt(trainingLevel, false);
-
-    expectError(
-        call(TRAINEE_USER_REF_ID, TRAINEE, patch(path(run.getId(), "/archive"))),
-        403,
-        "FORBIDDEN",
-        path(run.getId(), "/archive"));
-  }
-
-  @Test
-  @DisplayName("Archiving an unknown run is not found")
-  void archiveTrainingRun_unknownRun_returnsNotFound() throws Exception {
-    expectEntityError(
-        call(ADMINISTRATOR_USER_REF_ID, ADMINISTRATOR, patch(path(UNKNOWN_ID, "/archive"))),
-        404,
-        "NOT_FOUND",
-        path(UNKNOWN_ID, "/archive"),
-        "TrainingRun");
-  }
-
-  @Test
-  @DisplayName("Archiving a run whose id is not a number is a bad request")
-  void archiveTrainingRun_nonNumericId_returnsBadRequest() throws Exception {
-    expectError(
-        call(ADMINISTRATOR_USER_REF_ID, ADMINISTRATOR, patch("/training-runs/abc/archive")),
-        400,
-        "BAD_REQUEST",
-        "/training-runs/abc/archive");
   }
 
   private void stubVariantAnswers(String sandboxId, String variableName, String content) {

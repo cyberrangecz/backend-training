@@ -42,22 +42,6 @@ public class CommandEventsService {
   }
 
   /**
-   * Retrieves every console command logged for a sandbox, matched by sandbox id alone across every
-   * pool the sandbox could belong to.
-   *
-   * @param sandboxId sandbox id whose commands are fetched
-   * @return commands ordered by ascending logged timestamp, oldest first; an empty list if none
-   *     match
-   * @throws OpenSearchQueryException if the OpenSearch query fails
-   */
-  public List<TrainingCommand> findAllConsoleCommandsBySandbox(String sandboxId)
-      throws OpenSearchQueryException {
-    String index = String.format(INDEX_PATTERN_SANDBOX, sandboxId);
-    Query query = Query.of(q -> q.matchAll(m -> m));
-    return searchAsCommands(index, query);
-  }
-
-  /**
    * Checks whether there are any logged commands for a specific sandbox id.
    *
    * @param sandboxId the sandbox id

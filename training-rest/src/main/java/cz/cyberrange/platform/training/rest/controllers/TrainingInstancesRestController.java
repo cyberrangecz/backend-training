@@ -357,7 +357,6 @@ public class TrainingInstancesRestController {
    * Get all Training Runs by Training Instance id.
    *
    * @param instanceId the Training Instance id
-   * @param isActive if true, only active Training Runs are returned
    * @param pageable Pageable parameter with information about pagination.
    * @return all Training Runs in given Training Instance.
    */
@@ -369,7 +368,7 @@ public class TrainingInstancesRestController {
     @ApiResponse(responseCode = "200", description = "The matching runs."),
     @ApiResponse(
         responseCode = "400",
-        description = "The instance id or the active flag has an invalid value.",
+        description = "The instance id has an invalid value.",
         content = @Content(schema = @Schema(implementation = ApiError.class))),
     @ApiResponse(
         responseCode = "404",
@@ -379,13 +378,9 @@ public class TrainingInstancesRestController {
   @SortableProperties(value = SortableList.TRAINING_RUN, defaultProperty = "startTime")
   @GetMapping(path = "/{instanceId}/training-runs", produces = MediaType.APPLICATION_JSON_VALUE)
   public ResponseEntity<PageResultResource<TrainingRunDTO>> findAllTrainingRunsByTrainingInstanceId(
-      @PathVariable("instanceId") Long instanceId,
-      @Parameter(description = "True keeps the runs that are not archived, false keeps the rest.")
-          @RequestParam(value = "isActive", required = false)
-          Boolean isActive,
-      @ParameterObject Pageable pageable) {
+      @PathVariable("instanceId") Long instanceId, @ParameterObject Pageable pageable) {
     PageResultResource<TrainingRunDTO> trainingRunResource =
-        trainingInstanceFacade.findTrainingRunsByTrainingInstance(instanceId, isActive, pageable);
+        trainingInstanceFacade.findTrainingRunsByTrainingInstance(instanceId, pageable);
     return ResponseEntity.ok(trainingRunResource);
   }
 

@@ -350,25 +350,17 @@ public class TrainingInstanceService {
    * Finds all Training Runs of specific Training Instance.
    *
    * @param instanceId id of Training Instance whose Training Runs would be returned.
-   * @param isActive if isActive attribute is True, only active runs are returned
    * @param pageable pageable parameter with information about pagination and sort; with no sort
    *     requested, runs are ordered by start time
    * @return {@link TrainingRun}s of specific {@link TrainingInstance}
    */
-  public Page<TrainingRun> findTrainingRunsByTrainingInstance(
-      Long instanceId, Boolean isActive, Pageable pageable) {
+  public Page<TrainingRun> findTrainingRunsByTrainingInstance(Long instanceId, Pageable pageable) {
     // check if instance exists
     this.findById(instanceId);
     Pageable sortedPageable =
         PageRequest.of(
             pageable.getPageNumber(), pageable.getPageSize(), pageable.getSortOr(DEFAULT_RUN_SORT));
-    if (isActive == null) {
-      return trainingRunRepository.findAllByTrainingInstanceId(instanceId, sortedPageable);
-    } else if (isActive) {
-      return trainingRunRepository.findAllActiveByTrainingInstanceId(instanceId, sortedPageable);
-    } else {
-      return trainingRunRepository.findAllInactiveByTrainingInstanceId(instanceId, sortedPageable);
-    }
+    return trainingRunRepository.findAllByTrainingInstanceId(instanceId, sortedPageable);
   }
 
   /**

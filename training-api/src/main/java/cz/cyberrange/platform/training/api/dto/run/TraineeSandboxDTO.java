@@ -39,8 +39,19 @@ public class TraineeSandboxDTO {
       example = "true")
   private boolean allowRemove;
 
+  @Schema(
+      description =
+          "True while the sandbox is being built and has neither failed nor been removed.",
+      example = "false")
+  private boolean building;
+
   @Schema(description = "Id of the training instance whose pool holds the sandbox.", example = "1")
   private Long trainingInstanceId;
+
+  @Schema(
+      description = "Id of the training run the sandbox was allocated for, when that run exists.",
+      example = "12")
+  private Long trainingRunId;
 
   @Schema(example = "Linux basics")
   private String trainingInstanceTitle;

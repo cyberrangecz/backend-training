@@ -43,6 +43,8 @@ import cz.cyberrange.platform.training.service.services.UserNameFilter;
 import cz.cyberrange.platform.training.service.services.UserService;
 import cz.cyberrange.platform.training.service.services.api.SandboxApiService;
 import cz.cyberrange.platform.training.service.services.detection.CheatingDetectionService;
+import java.time.Clock;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -262,9 +264,27 @@ public class TrainingInstanceFacadeTest {
     given(trainingDefinitionService.findById(trainingInstanceUpdate.getTrainingDefinitionId()))
         .willReturn(trainingDefinition);
     trainingInstance1.setTrainingDefinition(trainingDefinition);
+    givenInstanceNotStartedYet();
     trainingInstanceUpdate.setPoolId(1L);
     trainingInstanceFacade.update(trainingInstanceUpdate);
     then(trainingInstanceService).should().update(any(TrainingInstance.class));
+  }
+
+  @Test
+  public void updateTrainingInstanceChangingPoolOfStartedInstanceIsRefused() {
+    TrainingDefinition trainingDefinition = testDataFactory.getReleasedDefinition();
+    trainingDefinition.setId(1L);
+    trainingInstance1.setTrainingDefinition(trainingDefinition);
+    trainingInstance1.setPoolId(1L);
+    given(trainingInstanceService.findById(trainingInstanceUpdate.getId()))
+        .willReturn(trainingInstance1);
+    given(trainingDefinitionService.findById(trainingInstanceUpdate.getTrainingDefinitionId()))
+        .willReturn(trainingDefinition);
+    trainingInstanceUpdate.setPoolId(2L);
+
+    assertThrows(
+        EntityConflictException.class, () -> trainingInstanceFacade.update(trainingInstanceUpdate));
+    then(trainingInstanceService).should(never()).update(any(TrainingInstance.class));
   }
 
   @Test
@@ -311,8 +331,40 @@ public class TrainingInstanceFacadeTest {
     assertThrows(EntityConflictException.class, () -> trainingInstanceFacade.delete(1L, false));
   }
 
+  private void givenInstanceNotStartedYet() {
+    trainingInstance1.setStartTime(LocalDateTime.now(Clock.systemUTC()).plusDays(1));
+    trainingInstance1.setEndTime(LocalDateTime.now(Clock.systemUTC()).plusDays(2));
+  }
+
+  @Test
+  public void assignPoolToStartedTrainingInstanceIsRefused() {
+    trainingInstance1.setPoolId(null);
+    given(trainingInstanceService.findById(trainingInstance1.getId()))
+        .willReturn(trainingInstance1);
+
+    assertThrows(
+        EntityConflictException.class,
+        () ->
+            trainingInstanceFacade.assignPoolToTrainingInstance(
+                trainingInstance1.getId(), trainingInstanceAssignPoolIdDTO));
+
+    then(sandboxApiService).should(never()).lockPool(anyLong(), anyString());
+  }
+
+  @Test
+  public void unassignPoolOfStartedTrainingInstanceIsRefused() {
+    given(trainingInstanceService.findById(anyLong())).willReturn(trainingInstance1);
+
+    assertThrows(
+        EntityConflictException.class,
+        () -> trainingInstanceFacade.unassignPoolInTrainingInstance(trainingInstance1.getId()));
+
+    then(sandboxApiService).should(never()).unlockPool(anyLong());
+  }
+
   @Test
   public void assignPoolToTrainingInstance() {
+    givenInstanceNotStartedYet();
     trainingInstance1.setPoolId(null);
     given(trainingInstanceService.findById(trainingInstance1.getId()))
         .willReturn(trainingInstance1);
@@ -329,6 +381,7 @@ public class TrainingInstanceFacadeTest {
 
   @Test
   public void allocateSandboxesWithServiceException() {
+    givenInstanceNotStartedYet();
     given(trainingInstanceService.findById(anyLong())).willReturn(trainingInstance1);
     willThrow(EntityConflictException.class)
         .given(sandboxApiService)
@@ -342,6 +395,7 @@ public class TrainingInstanceFacadeTest {
 
   @Test
   public void unassignPool() {
+    givenInstanceNotStartedYet();
     given(trainingInstanceService.findById(anyLong())).willReturn(trainingInstance1);
     trainingInstanceFacade.unassignPoolInTrainingInstance(trainingInstance1.getId());
     then(sandboxApiService).should().unlockPool(anyLong());
@@ -350,6 +404,7 @@ public class TrainingInstanceFacadeTest {
 
   @Test
   public void unassignPoolWithNullPoolId() {
+    givenInstanceNotStartedYet();
     trainingInstance1.setPoolId(null);
     given(trainingInstanceService.findById(anyLong())).willReturn(trainingInstance1);
     assertThrows(

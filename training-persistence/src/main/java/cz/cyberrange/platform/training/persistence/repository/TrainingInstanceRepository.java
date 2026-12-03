@@ -112,6 +112,15 @@ public interface TrainingInstanceRepository
   List<TrainingInstance> findAllByIdInOrderById(@Param("ids") List<Long> ids);
 
   /**
+   * Finds the training instance carrying the given access token, whatever its start and end time.
+   *
+   * @param accessToken the access token
+   * @return the matching {@link TrainingInstance}, empty when none carries the token
+   */
+  @Query("SELECT ti FROM TrainingInstance ti WHERE ti.accessToken = :accessToken")
+  Optional<TrainingInstance> findByAccessToken(@Param("accessToken") String accessToken);
+
+  /**
    * Finds the training instance with the given access token whose window currently contains the
    * given moment. Established by the {@code
    * TrainingInstance.findByStartTimeAfterAndEndTimeBeforeAndAccessToken} named query declared on

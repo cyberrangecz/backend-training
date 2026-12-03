@@ -1339,6 +1339,99 @@ class CheatingDetectionsIT extends AbstractIntegrationTest {
 
   @Test
   @DisplayName(
+      "archiveCheatingDetectionResults writes a participant name that reads as a formula as plain text")
+  void archiveCheatingDetectionResults_formulaParticipantName_isNeutralisedInGroupCsv()
+      throws Exception {
+    externalServices.stubFor(
+        WireMock.get(urlPathEqualTo(USER_AND_GROUP + "/users/" + FIRST_TRAINEE_REF_ID))
+            .willReturn(
+                okJson(
+                    "{\"user_ref_id\": "
+                        + FIRST_TRAINEE_REF_ID
+                        + ", \"full_name\": \"=HYPERLINK(\\\"http://x\\\",\\\"y\\\")\"}")));
+
+    String groupCsv = participantGroupCsv(archiveOfDetection());
+
+    assertThat(groupCsv).contains("\"'=HYPERLINK(\"\"http://x\"\",\"\"y\"\")\"");
+    assertThat(csvCells(groupCsv)).contains("'=HYPERLINK(\"http://x\",\"y\")");
+  }
+
+  @Test
+  @DisplayName(
+      "archiveCheatingDetectionResults writes an answer and a command with commas and quotes as single cells")
+  void archiveCheatingDetectionResults_cellsWithCommasAndQuotes_roundTripThroughCsvParser()
+      throws Exception {
+    AnswerSimilarityDetectionEvent answerEvent =
+        (AnswerSimilarityDetectionEvent) seededEvents.get(DetectionEventType.ANSWER_SIMILARITY);
+    answerEvent.setAnswer("copied, \"answer\"");
+    abstractDetectionEventRepository.save(answerEvent);
+    seeder.detectedForbiddenCommand(
+        seededEvents.get(DetectionEventType.FORBIDDEN_COMMANDS),
+        "echo \"a,b\" > /tmp/x",
+        "attacker-host");
+
+    List<String> cells = csvCells(participantGroupCsv(archiveOfDetection()));
+
+    assertThat(cells).contains("copied, \"answer\"", "echo \"a,b\" > /tmp/x");
+  }
+
+  @Test
+  @DisplayName("archiveCheatingDetectionResults writes a missing hostname as an empty cell")
+  void archiveCheatingDetectionResults_commandWithoutHostname_writesEmptyCell() throws Exception {
+    seeder.detectedForbiddenCommand(
+        seededEvents.get(DetectionEventType.FORBIDDEN_COMMANDS), "whoami-without-host", null);
+
+    String groupCsv = participantGroupCsv(archiveOfDetection());
+
+    assertThat(groupCsv).doesNotContain("null");
+    assertThat(groupCsv.lines().filter(line -> line.startsWith("whoami-without-host,BASH,,")))
+        .hasSize(1);
+  }
+
+  @Test
+  @DisplayName("archiveCheatingDetectionResults ends the detected-at line with two cells")
+  void archiveCheatingDetectionResults_detectedAtLine_hasLabelAndTimestampCells() throws Exception {
+    String groupCsv = participantGroupCsv(archiveOfDetection());
+
+    assertThat(groupCsv.lines().filter(line -> line.startsWith("detected at:,")))
+        .hasSize(1)
+        .allMatch(line -> line.split(",", -1).length == 2);
+  }
+
+  private byte[] archiveOfDetection() throws Exception {
+    return perform(
+            get(BASE_PATH + "/exports/{id}", detection.getId()),
+            RoleTypeSecurity.ROLE_TRAINING_ORGANIZER)
+        .andExpect(status().isOk())
+        .andReturn()
+        .getResponse()
+        .getContentAsByteArray();
+  }
+
+  private static String participantGroupCsv(byte[] archive) throws IOException {
+    try (ZipInputStream zipInputStream = new ZipInputStream(new ByteArrayInputStream(archive))) {
+      for (ZipEntry entry = zipInputStream.getNextEntry();
+          entry != null;
+          entry = zipInputStream.getNextEntry()) {
+        if (entry.getName().startsWith("participant_groups/") && entry.getName().endsWith(".csv")) {
+          return new String(zipInputStream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+      }
+    }
+    throw new AssertionError("The archive holds no participant group CSV");
+  }
+
+  private static List<String> csvCells(String csv) throws IOException {
+    List<String> cells = new ArrayList<>();
+    try (org.apache.commons.csv.CSVParser parser =
+        org.apache.commons.csv.CSVParser.parse(csv, org.apache.commons.csv.CSVFormat.DEFAULT)) {
+      parser.forEach(record -> record.forEach(cells::add));
+    }
+    return cells;
+  }
+
+  @Test
+  @DisplayName(
       "archiveCheatingDetectionResults with the yaml format returns a zip archive with yaml entries")
   void archiveCheatingDetectionResults_yamlFormat_returnsZipWithYamlEntries() throws Exception {
     MvcResult result =

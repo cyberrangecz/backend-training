@@ -325,19 +325,6 @@ class ScoreReportServiceTest {
   }
 
   @Test
-  @DisplayName("an archived run counts as finished under an instance that has not ended")
-  void archivedRunCountsAsFinished() {
-    stubLevels(trainingLevel(10, 0));
-    stubRuns(run(9, BASE, BASE.plusSeconds(5), TRState.ARCHIVED));
-    stubAggregate(Map.of());
-
-    TrainingInstanceScoreReportDTO report =
-        sut.createReport(INSTANCE_ID, Map.of(), toEpochMillis(BASE));
-
-    assertTrue(rowFor(report, 9L).isFinished());
-  }
-
-  @Test
   @DisplayName("passkey retries on an access level do not inflate the wrong-answer tally")
   void passkeyRetriesDoNotInflateWrongAnswerTally() {
     AccessLevel access = accessLevel(60, 0);

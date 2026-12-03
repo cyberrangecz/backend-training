@@ -3,6 +3,7 @@ package cz.cyberrange.platform.training.api.dto.run;
 import cz.cyberrange.platform.training.api.dto.AbstractLevelDTO;
 import cz.cyberrange.platform.training.api.dto.BasicLevelInfoDTO;
 import cz.cyberrange.platform.training.api.dto.hint.TakenHintDTO;
+import cz.cyberrange.platform.training.api.enums.SandboxAccessState;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -74,6 +75,30 @@ public class AccessTrainingRunDTO {
               + " overview.")
   private List<TraineeSandboxDTO> activeSandboxes;
 
+  @Schema(
+      description =
+          "True when the caller already completed a run of this instance and has no running one."
+              + " The completed run's id is in training_run_id, no level is set and no run or"
+              + " sandbox was created, so the caller belongs on that run's results page.",
+      example = "false")
+  private boolean runCompleted;
+
+  @Schema(
+      description =
+          "State of the sandbox the run works in, as found by this call. Absent when the instance"
+              + " runs in a local environment, and on a response that only points to a completed"
+              + " run. REPLACED means the run's earlier sandbox is gone and a replacement was"
+              + " allocated; the response then carries a level only once the replacement is ready.",
+      example = "READY")
+  private SandboxAccessState sandboxState;
+
+  @Schema(
+      description =
+          "The sandbox of the caller that keeps another one from being allocated for the run,"
+              + " with the training instance and run it belongs to and whether it is still being"
+              + " built. Set only when sandbox_state is BLOCKED.")
+  private TraineeSandboxDTO blockingSandbox;
+
   @Schema(example = "2016-10-19T08:23:54.000Z")
   private LocalDateTime startTime;
 
@@ -87,10 +112,7 @@ public class AccessTrainingRunDTO {
       example = "Scan the target with nmap and read the open ports.")
   private String takenSolution;
 
-  /**
-   * Hints already taken in the current level. Populated only when resuming an existing run; empty
-   * when a run is newly created.
-   */
+  /** Hints already taken in the current level; empty when a run is newly created. */
   private List<TakenHintDTO> takenHints = new ArrayList<>();
 
   @Schema(

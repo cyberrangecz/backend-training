@@ -216,8 +216,12 @@ public class TrainingInstanceFacade {
         trainingDefinitionService.findById(trainingInstanceUpdateDTO.getTrainingDefinitionId()));
     validateVariableNames(updatedTrainingInstance);
     Long oldPoolId = trainingInstance.getPoolId();
+    boolean poolChanged = isPoolIdChanged(oldPoolId, updatedTrainingInstance.getPoolId());
+    if (poolChanged) {
+      checkPoolChangeAllowed(trainingInstance);
+    }
     String accessToken = trainingInstanceService.update(updatedTrainingInstance);
-    if (isPoolIdChanged(oldPoolId, updatedTrainingInstance.getPoolId())) {
+    if (poolChanged) {
       handlePoolIdModification(
           oldPoolId, updatedTrainingInstance.getPoolId(), trainingInstance.getAccessToken());
     }
@@ -252,6 +256,24 @@ public class TrainingInstanceFacade {
                     + trainingInstance.getTrainingDefinition().getId()
                     + ") aren't present in the sandbox definition."));
       }
+    }
+  }
+
+  /**
+   * Refuses a pool change once the instance has started, the same point from which the instance
+   * edit page disables the pool selection.
+   *
+   * @throws EntityConflictException when the instance's start time has passed
+   */
+  private void checkPoolChangeAllowed(TrainingInstance trainingInstance) {
+    if (!trainingInstance.notStarted()) {
+      throw new EntityConflictException(
+          new EntityErrorDetail(
+              TrainingInstance.class,
+              "id",
+              Long.class,
+              trainingInstance.getId(),
+              "The pool of a training instance that has started cannot be changed."));
     }
   }
 
@@ -394,6 +416,7 @@ public class TrainingInstanceFacade {
   public TrainingInstanceBasicInfoDTO assignPoolToTrainingInstance(
       Long trainingInstanceId, TrainingInstanceAssignPoolIdDTO trainingInstanceAssignPoolIdDTO) {
     TrainingInstance trainingInstance = trainingInstanceService.findById(trainingInstanceId);
+    checkPoolChangeAllowed(trainingInstance);
     if (trainingInstance.isLocalEnvironment()) {
       throw new BadRequestException(
           "The pool cannot be assigned to training instance if the local environment is enabled.");
@@ -429,6 +452,7 @@ public class TrainingInstanceFacade {
   @TransactionalWO
   public TrainingInstanceBasicInfoDTO unassignPoolInTrainingInstance(Long trainingInstanceId) {
     TrainingInstance trainingInstance = trainingInstanceService.findById(trainingInstanceId);
+    checkPoolChangeAllowed(trainingInstance);
     if (trainingInstance.getPoolId() == null) {
       throw new EntityConflictException(
           new EntityErrorDetail(
@@ -452,7 +476,6 @@ public class TrainingInstanceFacade {
    * Finds all Training Runs by specific Training Instance.
    *
    * @param trainingInstanceId id of Training Instance whose Training Runs would be returned.
-   * @param isActive if isActive attribute is True, only active runs are returned
    * @param pageable pageable parameter with information about pagination.
    * @return Page of {@link TrainingRunDTO} of specific Training Instance
    */
@@ -461,10 +484,9 @@ public class TrainingInstanceFacade {
           + "or @securityService.isOrganizerOfGivenTrainingInstance(#trainingInstanceId)")
   @TransactionalRO
   public PageResultResource<TrainingRunDTO> findTrainingRunsByTrainingInstance(
-      Long trainingInstanceId, Boolean isActive, Pageable pageable) {
+      Long trainingInstanceId, Pageable pageable) {
     Page<TrainingRun> trainingRuns =
-        trainingInstanceService.findTrainingRunsByTrainingInstance(
-            trainingInstanceId, isActive, pageable);
+        trainingInstanceService.findTrainingRunsByTrainingInstance(trainingInstanceId, pageable);
     Set<Long> runIdsWithWorkingEventLogging =
         checkLogging(trainingRuns, trainingRunService::checkRunEventLogging);
     Set<Long> runIdsWithWorkingCommandLogging =
