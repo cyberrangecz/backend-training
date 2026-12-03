@@ -50,8 +50,10 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockitoAnnotations;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -410,7 +412,9 @@ public class TrainingRunFacadeTest {
         .willReturn(Optional.empty());
     given(trainingRunService.findLatestCompletedTrainingRunOfUser("password", 1L))
         .willReturn(Optional.empty());
-    willThrow(instanceEnded()).given(trainingRunService).checkTrainingInstanceNotEnded(trainingInstance);
+    willThrow(instanceEnded())
+        .given(trainingRunService)
+        .checkTrainingInstanceNotEnded(trainingInstance);
 
     assertThrows(
         EntityConflictException.class, () -> trainingRunFacade.accessTrainingRun("password"));
@@ -441,7 +445,9 @@ public class TrainingRunFacadeTest {
         .willReturn(Optional.empty());
     given(trainingRunService.findLatestCompletedTrainingRunOfUser("password", 1L))
         .willReturn(Optional.empty());
-    willThrow(instanceEnded()).given(trainingRunService).checkTrainingInstanceNotEnded(trainingInstance);
+    willThrow(instanceEnded())
+        .given(trainingRunService)
+        .checkTrainingInstanceNotEnded(trainingInstance);
 
     assertThrows(
         EntityConflictException.class, () -> trainingRunFacade.accessTrainingRun("password"));
@@ -479,7 +485,8 @@ public class TrainingRunFacadeTest {
         .willReturn(Optional.empty());
     given(traineeSandboxService.canProvideSandbox("sub", trainingInstance.getPoolId()))
         .willReturn(false);
-    given(traineeSandboxService.findBlockingSandbox("sub")).willReturn(Optional.of(blockingSandbox));
+    given(traineeSandboxService.findBlockingSandbox("sub"))
+        .willReturn(Optional.of(blockingSandbox));
 
     AccessTrainingRunDTO result = trainingRunFacade.accessTrainingRun("password");
 
@@ -575,7 +582,8 @@ public class TrainingRunFacadeTest {
   @Test
   public void resumeTrainingRunOfAnotherTraineeOnlyRefreshesSandbox() {
     givenResumeWithTraineeAllocation(SandboxReadiness.NONE);
-    given(securityService.getUserRefIdFromUserAndGroup()).willReturn(participant.getUserRefId() + 1);
+    given(securityService.getUserRefIdFromUserAndGroup())
+        .willReturn(participant.getUserRefId() + 1);
 
     AccessTrainingRunDTO result = trainingRunFacade.resumeTrainingRun(trainingRun1.getId());
 
@@ -673,7 +681,9 @@ public class TrainingRunFacadeTest {
 
     trainingRunFacade.deleteTrainingRun(trainingRun1.getId(), true);
 
-    then(backgroundSandboxCleanup).should().requestRemoval(trainingRun1.getId(), 7);
+    then(backgroundSandboxCleanup)
+        .should()
+        .requestRemoval(eq(trainingRun1.getId()), eq(7), any(BooleanSupplier.class));
   }
 
   @Test
@@ -687,6 +697,24 @@ public class TrainingRunFacadeTest {
     trainingRunFacade.deleteTrainingRun(trainingRun1.getId(), true);
 
     then(backgroundSandboxCleanup).shouldHaveNoInteractions();
+  }
+
+  @Test
+  public void deleteTrainingRunLetsTheCleanupAskWhetherAnotherRunHoldsTheSandbox() {
+    trainingRun1.setSandboxInstanceAllocationId(7);
+    given(trainingRunService.deleteTrainingRun(trainingRun1.getId(), true, true))
+        .willReturn(trainingRun1);
+    given(trainingRunService.isAllocationUnitHeldByAnotherRun(7, trainingRun1.getId()))
+        .willReturn(false, true);
+
+    trainingRunFacade.deleteTrainingRun(trainingRun1.getId(), true);
+
+    ArgumentCaptor<BooleanSupplier> heldByAnotherRun =
+        ArgumentCaptor.forClass(BooleanSupplier.class);
+    then(backgroundSandboxCleanup)
+        .should()
+        .requestRemoval(eq(trainingRun1.getId()), eq(7), heldByAnotherRun.capture());
+    assertTrue(heldByAnotherRun.getValue().getAsBoolean());
   }
 
   @Test
