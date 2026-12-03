@@ -719,7 +719,8 @@ class ExportImportIT extends AbstractIntegrationTest {
   }
 
   @Test
-  @DisplayName("Archiving an instance whose runs share one sandbox names each run's console entries")
+  @DisplayName(
+      "Archiving an instance whose runs share one sandbox names each run's console entries")
   void archiveInstance_runsSharingSandbox_returnsZipWithEntriesPerRun() throws Exception {
     TrainingRun firstRun =
         seeder.run(instance, trainee, levelOf(), TRState.FINISHED, SANDBOX_ID, false);
@@ -744,33 +745,101 @@ class ExportImportIT extends AbstractIntegrationTest {
 
   @Test
   @DisplayName(
-      "Archiving an instance ends the last level of a run at the run's end when a later run shares its sandbox")
-  void archiveInstance_runsSharingSandbox_boundsLastLevelCommandsByRunEnd() throws Exception {
-    LocalDateTime firstRunEnd =
-        TrainingRunScenarioSeeder.now().minusMinutes(30).truncatedTo(ChronoUnit.SECONDS);
+      "Archiving an instance gives each console command of a shared sandbox to exactly one run")
+  void archiveInstance_runsSharingSandbox_splitsConsoleCommandsAtNextRunStart() throws Exception {
+    LocalDateTime firstRunStart =
+        TrainingRunScenarioSeeder.now().minusMinutes(60).truncatedTo(ChronoUnit.SECONDS);
+    LocalDateTime firstRunEnd = firstRunStart.plusMinutes(30);
+    LocalDateTime commandBetweenRuns = firstRunEnd.plusMinutes(5);
+    LocalDateTime secondRunStart = firstRunEnd.plusMinutes(10);
     TrainingRun firstRun =
         seeder.run(instance, trainee, levelOf(), TRState.FINISHED, SANDBOX_ID, false);
-    seeder.run(instance, trainee, levelOf(), TRState.RUNNING, SANDBOX_ID, false);
+    TrainingRun secondRun =
+        seeder.run(instance, trainee, levelOf(), TRState.RUNNING, SANDBOX_ID, false);
     jdbcTemplate.update(
-        "UPDATE training_run SET end_time = ? WHERE id = ?", firstRunEnd, firstRun.getId());
+        "UPDATE training_run SET start_time = ?, end_time = ? WHERE id = ?",
+        firstRunStart,
+        firstRunEnd,
+        firstRun.getId());
+    jdbcTemplate.update(
+        "UPDATE training_run SET start_time = ? WHERE id = ?", secondRunStart, secondRun.getId());
     stubSandboxDefinition();
     stubRecordedRunEvent(firstRun, "\"" + SANDBOX_ID + "\"", "level_started");
+    long firstWindowEnd = secondRunStart.toInstant(ZoneOffset.UTC).toEpochMilli() - 1;
+    stubConsoleCommands(2, "inside-second-run");
+    stubConsoleCommands(1, "\"lte\":" + firstWindowEnd, "inside-first-run", "typed-between-runs");
 
-    call(
-            ADMINISTRATOR_USER_REF_ID,
-            ADMINISTRATOR,
-            get("/exports/training-instances/" + instance.getId()))
-        .andExpect(status().isOk());
+    MvcResult result =
+        call(
+                ADMINISTRATOR_USER_REF_ID,
+                ADMINISTRATOR,
+                get("/exports/training-instances/" + instance.getId()))
+            .andExpect(status().isOk())
+            .andReturn();
 
+    for (String entryName :
+        List.of(
+            "logs/run" + firstRun.getId() + "-sandbox-" + SANDBOX_ID + "-useractions.json",
+            "logs/run"
+                + firstRun.getId()
+                + "-sandbox-"
+                + SANDBOX_ID
+                + "-details/level1-useractions.json")) {
+      assertThat(zipEntryContent(result, entryName))
+          .contains("inside-first-run", "typed-between-runs")
+          .doesNotContain("inside-second-run");
+    }
+    for (String entryName :
+        List.of(
+            "logs/run" + secondRun.getId() + "-sandbox-" + SANDBOX_ID + "-useractions.json",
+            "logs/run"
+                + secondRun.getId()
+                + "-sandbox-"
+                + SANDBOX_ID
+                + "-details/level1-useractions.json")) {
+      assertThat(zipEntryContent(result, entryName))
+          .contains("inside-second-run")
+          .doesNotContain("inside-first-run", "typed-between-runs");
+    }
     String consoleSearch = ".*console.*sandbox(=|%3D)" + SANDBOX_ID + "/_search";
     externalServices.verify(
         postRequestedFor(urlPathMatching(consoleSearch))
             .withRequestBody(
-                containing("\"lte\":" + firstRunEnd.toInstant(ZoneOffset.UTC).toEpochMilli())));
+                containing("\"gte\":" + firstRunStart.toInstant(ZoneOffset.UTC).toEpochMilli())));
     externalServices.verify(
         0,
         postRequestedFor(urlPathMatching(consoleSearch))
             .withRequestBody(containing(String.valueOf(Long.MAX_VALUE))));
+  }
+
+  private void stubConsoleCommands(int priority, String commandNames) {
+    stubConsoleCommands(priority, "", commandNames.split(","));
+  }
+
+  private void stubConsoleCommands(int priority, String requestBodyPart, String... commandNames) {
+    StringBuilder hits = new StringBuilder();
+    for (String commandName : commandNames) {
+      if (hits.length() > 0) {
+        hits.append(',');
+      }
+      hits.append(
+          ("{\"_index\":\"console\",\"_id\":\"%s\",\"_source\":{\"sandbox_id\":\"%s\","
+                  + "\"timestamp_str\":\"2030-01-01T10:00:00.000Z\",\"cmd_type\":\"bash-command\","
+                  + "\"cmd\":\"%s\",\"hostname\":\"host\",\"username\":\"user\",\"wd\":\"/\","
+                  + "\"ip\":\"10.0.0.1\"}}")
+              .formatted(commandName, SANDBOX_ID, commandName));
+    }
+    externalServices.stubFor(
+        WireMock.post(urlPathMatching(".*console.*sandbox(=|%3D)" + SANDBOX_ID + "/_search"))
+            .atPriority(priority)
+            .withRequestBody(containing(requestBodyPart))
+            .willReturn(
+                okJson(
+                    "{\"took\":1,\"timed_out\":false,\"_shards\":{\"total\":1,\"successful\":1,"
+                        + "\"skipped\":0,\"failed\":0},\"hits\":{\"total\":{\"value\":1,"
+                        + "\"relation\":\"eq\"},\"max_score\":null,\"hits\":["
+                        + hits
+                        + "]}}")));
   }
 
   @Test
@@ -798,7 +867,8 @@ class ExportImportIT extends AbstractIntegrationTest {
   }
 
   @Test
-  @DisplayName("Archiving an instance names the console entries of a run without a sandbox by its participant")
+  @DisplayName(
+      "Archiving an instance names the console entries of a run without a sandbox by its participant")
   void archiveInstance_eventsWithoutSandboxId_namesEntriesByParticipant() throws Exception {
     TrainingRun run = seeder.run(instance, trainee, levelOf(), TRState.RUNNING, null, false);
     stubSandboxDefinition();
@@ -813,11 +883,13 @@ class ExportImportIT extends AbstractIntegrationTest {
             .andReturn();
 
     assertThat(zipEntryNames(result))
-        .contains("logs/run" + run.getId() + "-sandbox-" + TRAINEE_USER_REF_ID + "-useractions.json");
+        .contains(
+            "logs/run" + run.getId() + "-sandbox-" + TRAINEE_USER_REF_ID + "-useractions.json");
   }
 
   @Test
-  @DisplayName("Archiving an instance whose runs of one participant have no sandbox repeats no entry name")
+  @DisplayName(
+      "Archiving an instance whose runs of one participant have no sandbox repeats no entry name")
   void archiveInstance_runsWithoutSandboxIdOfOneParticipant_returnsDistinctEntryNames()
       throws Exception {
     TrainingRun firstRun = seeder.run(instance, trainee, levelOf(), TRState.FINISHED, null, false);
@@ -835,12 +907,12 @@ class ExportImportIT extends AbstractIntegrationTest {
 
     List<String> entryNames = zipEntryNames(result);
     assertThat(entryNames).doesNotHaveDuplicates();
-    assertThat(entryNames.stream().filter(name -> name.endsWith("-useractions.json")))
-        .hasSize(2);
+    assertThat(entryNames.stream().filter(name -> name.endsWith("-useractions.json"))).hasSize(2);
   }
 
   @Test
-  @DisplayName("Archiving an instance adds a per-level console entry for a run that started a level")
+  @DisplayName(
+      "Archiving an instance adds a per-level console entry for a run that started a level")
   void archiveInstance_runWithLevelStartedEvent_returnsZipWithPerLevelConsoleEntry()
       throws Exception {
     TrainingRun run = seeder.run(instance, trainee, levelOf(), TRState.RUNNING, SANDBOX_ID, false);

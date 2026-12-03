@@ -30,7 +30,6 @@ import cz.cyberrange.platform.training.persistence.model.TrainingRun;
 import cz.cyberrange.platform.training.persistence.model.UserRef;
 import cz.cyberrange.platform.training.persistence.model.enums.QuestionType;
 import cz.cyberrange.platform.training.persistence.model.enums.TDState;
-import cz.cyberrange.platform.training.persistence.model.enums.TRState;
 import cz.cyberrange.platform.training.persistence.model.question.Question;
 import cz.cyberrange.platform.training.persistence.model.question.QuestionAnswer;
 import cz.cyberrange.platform.training.service.annotations.security.IsDesignerOrAdmin;
@@ -58,6 +57,7 @@ import java.io.IOException;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -429,33 +429,75 @@ public class ExportImportFacade {
           writeEventsAndGetLevelStartTimestampMapping(zos, format, run, events);
       writeEventsByLevels(zos, format, run, events);
 
-      List<CommandEventDTO> consoleCommands = getConsoleCommands(run);
+      long windowEndMillis = consoleCommandWindowEndMillis(trainingInstance, run, runs);
+      List<CommandEventDTO> consoleCommands = getConsoleCommands(run, windowEndMillis);
       String sandboxId =
           events.get(0).getSandboxId() == null
               ? run.getParticipantRef().getUserRefId().toString()
               : events.get(0).getSandboxId();
       writeConsoleCommands(zos, format, run, sandboxId, consoleCommands);
       writeConsoleCommandsDetails(
-          zos, format, trainingInstance, run, sandboxId, levelStartTimestampMapping);
+          zos, format, run, sandboxId, levelStartTimestampMapping, windowEndMillis);
     }
     writeAssessmentsDetails(zos, format, assessmentsDetails);
   }
 
   /**
-   * Collects every console command recorded for the run's sandbox, falling back to the sandbox the
-   * run held previously once it holds none.
+   * Collects the console commands recorded for the run's sandbox from the run's start to the end of
+   * the run's console command window.
    *
    * @param run the run whose sandbox is queried
-   * @return that sandbox's console commands, oldest first
+   * @param windowEndMillis the end of the run's console command window in epoch ms, inclusive
+   * @return the run's console commands, oldest first
    */
-  private List<CommandEventDTO> getConsoleCommands(TrainingRun run) {
-    String sandboxId =
-        run.getSandboxInstanceRefId() == null
-            ? run.getPreviousSandboxInstanceRefId()
-            : run.getSandboxInstanceRefId();
-    List<TrainingCommand> commands =
-        commandEventsService.findAllConsoleCommandsBySandbox(sandboxId);
-    return eventMapper.mapToListDTO(commands);
+  private List<CommandEventDTO> getConsoleCommands(TrainingRun run, long windowEndMillis) {
+    return getConsoleCommandsWithinTimeRange(
+        sandboxOf(run), toEpochMillis(run.getStartTime()), windowEndMillis);
+  }
+
+  /**
+   * The sandbox the run holds, or the one it held previously once it holds none.
+   *
+   * @param run the run whose sandbox is wanted
+   * @return the sandbox id, null when the run never had one
+   */
+  private static String sandboxOf(TrainingRun run) {
+    return run.getSandboxInstanceRefId() == null
+        ? run.getPreviousSandboxInstanceRefId()
+        : run.getSandboxInstanceRefId();
+  }
+
+  /**
+   * The last moment, in epoch ms, at which a console command of the sandbox still belongs to the
+   * run: the instant before the start of the next run on the same sandbox, or the instance end when
+   * no such run exists or the instance ends first. The run's own end plays no part, so commands
+   * typed after the run finished stay with it until the next run starts.
+   *
+   * @param instance the instance the runs belong to
+   * @param run the run whose window is wanted
+   * @param runs every run of the instance
+   * @return the inclusive end of the run's console command window
+   */
+  private static long consoleCommandWindowEndMillis(
+      TrainingInstance instance, TrainingRun run, Collection<TrainingRun> runs) {
+    String sandboxId = sandboxOf(run);
+    long instanceEndMillis = toEpochMillis(instance.getEndTime());
+    if (sandboxId == null) {
+      return instanceEndMillis;
+    }
+    return runs.stream()
+        .filter(other -> sandboxId.equals(sandboxOf(other)))
+        .map(TrainingRun::getStartTime)
+        .filter(start -> start.isAfter(run.getStartTime()))
+        .mapToLong(ExportImportFacade::toEpochMillis)
+        .map(nextStartMillis -> nextStartMillis - 1)
+        .filter(windowEndMillis -> windowEndMillis < instanceEndMillis)
+        .min()
+        .orElse(instanceEndMillis);
+  }
+
+  private static long toEpochMillis(LocalDateTime utcDateTime) {
+    return utcDateTime.toInstant(ZoneOffset.UTC).toEpochMilli();
   }
 
   /**
@@ -682,38 +724,35 @@ public class ExportImportFacade {
   /**
    * Writes the sandbox's console commands into one entry per level, each holding the commands
    * issued between that level's start and the next level's start, the last level reaching to the
-   * end of the run. Entries are numbered by the level's position in the mapping rather than by its
-   * id.
+   * end of the run's console command window. Entries are numbered by the level's position in the
+   * mapping rather than by its id.
    *
    * @param zos the archive being assembled
    * @param format the format the entries are written in
-   * @param instance the instance the run belongs to
    * @param run the run whose sandbox is queried
    * @param sandboxId the sandbox whose commands are written, used to name the entries
    * @param levelStartTimestampMapping the start timestamp of each level, in the order that decides
    *     both the boundaries and the entry numbering
+   * @param windowEndMillis the end of the run's console command window in epoch ms, the last
+   *     level's upper bound
    * @throws IOException when an entry cannot be written
    */
   private void writeConsoleCommandsDetails(
       ZipOutputStream zos,
       ExportFormat format,
-      TrainingInstance instance,
       TrainingRun run,
       String sandboxId,
-      Map<Long, Long> levelStartTimestampMapping)
+      Map<Long, Long> levelStartTimestampMapping,
+      long windowEndMillis)
       throws IOException {
     List<Long> levelTimestampRanges = new ArrayList<>(levelStartTimestampMapping.values());
     List<Long> levelIds = new ArrayList<>(levelStartTimestampMapping.keySet());
-    levelTimestampRanges.add(runEndMillis(instance, run));
+    levelTimestampRanges.add(windowEndMillis);
 
     for (int i = 0; i < levelIds.size(); i++) {
       List<CommandEventDTO> consoleCommandsByLevel =
           getConsoleCommandsWithinTimeRange(
-              instance,
-              run,
-              sandboxId,
-              levelTimestampRanges.get(i),
-              levelTimestampRanges.get(i + 1));
+              sandboxId, levelTimestampRanges.get(i), levelTimestampRanges.get(i + 1));
       ZipEntry consoleCommandsEntryDetails =
           new ZipEntry(
               LOGS_FOLDER
@@ -732,32 +771,16 @@ public class ExportImportFacade {
   }
 
   /**
-   * The run's end in epoch ms, capped at the instance end, so commands of a later run in the same
-   * sandbox are left out.
-   */
-  private static long runEndMillis(TrainingInstance instance, TrainingRun run) {
-    LocalDateTime end = instance.getEndTime();
-    if (run.getState() == TRState.FINISHED
-        && run.getEndTime() != null
-        && run.getEndTime().isBefore(end)) {
-      end = run.getEndTime();
-    }
-    return end.toInstant(ZoneOffset.UTC).toEpochMilli();
-  }
-
-  /**
    * Collects the console commands recorded for the given sandbox between the given moments, both
-   * ends included. The instance and the run play no part in the lookup.
+   * ends included.
    *
-   * @param instance the instance the run belongs to
-   * @param run the run the sandbox served
    * @param sandboxId the sandbox whose commands are wanted
    * @param from earliest moment a command may carry
    * @param to latest moment a command may carry
    * @return the matching console commands, oldest first
    */
   private List<CommandEventDTO> getConsoleCommandsWithinTimeRange(
-      TrainingInstance instance, TrainingRun run, String sandboxId, Long from, Long to) {
+      String sandboxId, long from, long to) {
     List<TrainingCommand> commands =
         commandEventsService.findAllConsoleCommandsBySandboxAndTimeRange(sandboxId, from, to);
     return eventMapper.mapToListDTO(commands);
